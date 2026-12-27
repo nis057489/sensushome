@@ -302,7 +302,7 @@ static int one_request(const url_t *u, st_sink *sink, char *location, u32 loccap
   sb_str(&req, "\r\nUser-Agent: sensus-home/0.1\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n");
   if (sink->count) sb_fmt(&req, "Range: bytes=%u-%u\r\n", sink->from, sink->from + sink->count - 1);
   if (sink->header) { sb_str(&req, sink->header); sb_str(&req, "\r\n"); }
-  if (sink->body) sb_fmt(&req, "Content-Type: application/json\r\nContent-Length: %u\r\n", st_len(sink->body));
+  if (sink->body) sb_fmt(&req, "Content-Type: %s\r\nContent-Length: %u\r\n", sink->form ? "application/x-www-form-urlencoded" : "application/json", st_len(sink->body));
   sb_str(&req, "\r\n");
   if (sink->body) sb_str(&req, sink->body);
   if (!r.buf || !line || req.failed) { st_copy(err, errcap, "Out of memory."); goto out; }
@@ -370,6 +370,7 @@ static int one_request(const url_t *u, st_sink *sink, char *location, u32 loccap
   } else if (deliver(&r, sink, length, !have_length, err, errcap)) goto out;
   rc = 0;
 out:
+  if (req.p) memset(req.p, 0, req.len);              /* a password may have been in it */
   sb_free(&req);
   pl_free(r.buf); pl_free(line);
   conn_close(&c);

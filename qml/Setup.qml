@@ -1,32 +1,84 @@
-// how the address and the token get into the car; the service looks for a stick while this page is open
+// signing in to Home Assistant, and typing a second address of it (app.signFor "address")
 import QtQuick 2.0
 
 Item {
     id: pg
-    property bool had: false
-    Component.onCompleted: { had = app.st !== null && app.st.set_up; app.send("setup?open=1") }
-    Component.onDestruction: app.send("setup?open=0")
-    Head { id: head; title: "Connect to Home Assistant"; onBack: app.page = "" }
-    Flickable {
-        y: head.height; width: parent.width; height: parent.height - y; clip: true; boundsBehavior: Flickable.StopAtBounds
-        contentWidth: width; contentHeight: col.height + 30; flickableDirection: Flickable.VerticalFlick
-        Column {
-            id: col
-            x: 24; width: parent.width - 48; spacing: 18
-            T { width: parent.width; wrapMode: Text.Wrap; lineHeight: 1.1; text: "1.  In Home Assistant, make a user for the car that is not an administrator. Log in as that user, open its profile, Security, and create a long-lived access token." }
-            T { width: parent.width; wrapMode: Text.Wrap; lineHeight: 1.1; text: "2.  On a USB stick, save a text file named home-assistant.txt with the address and the token:" }
+    property bool more: app.signFor === "address"
+    property bool code: !more && app.st !== null && app.st.sign === "code"
+    property bool busy: waiting || (app.st !== null && app.st.sign === "busy")
+    property bool waiting: false                  // sent, and the service has not said anything about it yet
+    property bool began: false
+    property bool clear_: false                   // the password is shown
+    property int at: 0
+    property var values: ["", "", "", ""]         // address, user, password, code
+    property var names: ["Address", "User name", "Password", "Code"]
+    property string wrong: ""
+    property string state_: app.st ? app.st.sign : ""
+
+    function set(i, v) { var a = values.slice(0); a[i] = v; values = a; wrong = "" }
+    function go() {
+        if (busy) return
+        var e = encodeURIComponent
+        wrong = ""; waiting = true; began = true
+        app.send(code ? "code?code=" + e(values[3]) : more ? "address?address=" + e(values[0]) : "signin?address=" + e(values[0]) + "&user=" + e(values[1]) + "&password=" + e(values[2]),
+                 function (r) { if (!r || !r.ok) { waiting = false; began = false; wrong = r ? r.error : "The app's service does not answer." } }, true)
+    }
+    function next() { if (more || code || at === 2) go(); else at++ }
+    // one look at the service's state after another: what has become of it
+    property int looks: app.looks
+    onLooksChanged: {
+        if (!pg.began || !app.st || app.st.sign === "busy") return
+        pg.waiting = false; pg.began = false
+        if (app.st.sign === "code") { pg.set(2, ""); pg.set(3, ""); pg.at = 3 }
+        if (app.st.sign_error !== "") { pg.wrong = app.st.sign_error; if (app.st.sign !== "code") pg.at = pg.values[2] !== "" && pg.wrong.indexOf("password") > 0 ? 2 : 0 }
+        else if (app.st.sign === "done") { pg.values = ["", "", "", ""]; app.say("Connected"); if (app.st.tiles.length === 0) app.choose("choose"); else app.page = "" }
+    }
+    Component.onCompleted: if (app.st && !more) set(0, (app.st.local !== "" ? app.st.local : app.st.remote).replace("http://", ""))
+
+    Head { id: head; title: pg.code ? "Second step" : pg.more ? "Another address" : "Sign in to Home Assistant"; onBack: app.page = "" }
+
+    // the half screen has no room for the keyboard
+    Column {
+        visible: app.tile; anchors.centerIn: parent; anchors.verticalCenterOffset: 30; width: parent.width - 96; spacing: 20
+        T { width: parent.width; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.Wrap; text: "The keyboard needs the full screen." }
+        Btn { anchors.horizontalCenter: parent.horizontalCenter; kind: "fill"; label: "Open it"; onClicked: app.fullScreenAsked() }
+    }
+
+    Column {
+        id: fields
+        visible: !app.tile; x: 16; y: head.height; width: parent.width - 32; spacing: 10
+        Repeater {
+            model: 4
             Rectangle {
-                width: parent.width; height: sample.height + 32; radius: 14; color: "#50000000"
-                T { id: sample; x: 18; y: 16; width: parent.width - 36; wrapMode: Text.Wrap; font.pixelSize: 21; lineHeight: 1.2; text: "http://192.168.1.10:8123\nhttps://your-address-from-outside\neyJhbGciOi...  (the whole token)" }
+                property bool here: pg.at === index || pg.code
+                property bool secret: index === 2 && !pg.clear_
+                objectName: "field:" + index
+                visible: pg.code ? index === 3 : pg.more ? index === 0 : index < 3
+                width: fields.width; height: 64; radius: 14; color: here ? "#60000000" : "#30000000"; border.width: 2; border.color: here ? "#ffffff" : "#50ffffff"
+                T { x: 18; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: 21; color: "#c0ffffff"; text: pg.names[index] }
+                T { objectName: "typed:" + index; x: 150; width: parent.width - 166 - (eye.visible ? eye.width : 0); anchors.verticalCenter: parent.verticalCenter; elide: Text.ElideLeft; font.pixelSize: 25
+                    text: (parent.secret ? pg.values[index].replace(/./g, "\u2022") : pg.values[index]) + (parent.here && !pg.busy ? "|" : "") }
+                MouseArea { anchors.fill: parent; onClicked: pg.at = index }
+                Btn { id: eye; objectName: "show"; visible: index === 2; anchors.right: parent.right; height: 64; kind: "bare"; label: pg.clear_ ? "Hide" : "Show"; onClicked: pg.clear_ = !pg.clear_ }
             }
-            T { width: parent.width; wrapMode: Text.Wrap; lineHeight: 1.1; kind: "small"; text: "The first is the address at home, in numbers. It is needed for the garage to open when you arrive. The second only if you can reach your home from outside. One of the two is enough." }
-            T { width: parent.width; wrapMode: Text.Wrap; lineHeight: 1.1; text: "3.  Plug the stick into the car now." }
-            Rectangle {
-                width: parent.width; height: told.height + 36; radius: 16; color: app.st && app.st.set_up ? "#12402a" : "#22ffffff"
-                T { id: told; objectName: "told"; x: 18; y: 18; width: parent.width - 36; wrapMode: Text.Wrap
-                    text: !app.st ? "" : app.st.error !== "" ? app.st.error : !app.st.set_up ? "Waiting for the stick..." : app.reached ? "Connected. Now delete the file from the stick: the token opens your home." : pg.had ? "Already set up. A stick with another file replaces it." : "Saved. Trying it..." }
-            }
-            Btn { objectName: "setup:done"; visible: app.reached; kind: "fill"; label: "Choose what to show"; onClicked: app.choose("choose") }
         }
+        T {
+            objectName: "told"
+            x: 8; width: parent.width - 16; wrapMode: Text.Wrap; maximumLineCount: 5; lineHeight: 1.1; font.pixelSize: 21
+            color: pg.wrong !== "" ? "#ffd98a" : "#d8ffffff"
+            text: pg.wrong !== "" ? pg.wrong : pg.busy ? "Connecting..." : pg.code ? "Type the code from your authenticator app."
+                : pg.at === 0 ? (pg.more ? "At home: the address in numbers, such as 192.168.1.10. From outside: a name with https, such as my-house.duckdns.org."
+                                         : "At home, type it in numbers, such as 192.168.1.10. Home Assistant shows it under Settings, System, Network.")
+                : pg.at === 1 ? "The one you use for Home Assistant. Better: a user of its own for the car, who is not an administrator." : "It is used once, to sign in, and not kept."
+        }
+    }
+    Board {
+        id: keys
+        objectName: "keys"
+        visible: !app.tile; anchors.bottom: parent.bottom; anchors.bottomMargin: 10; x: 10; width: parent.width - 20; opacity: pg.busy ? 0.4 : 1
+        numbers: pg.code; last: pg.code || pg.more || pg.at === 2 ? (pg.more ? "Save" : "Sign in") : "Next"
+        onTyped: { var i = pg.code ? 3 : pg.at; if (!pg.busy && pg.values[i].length < (i === 3 ? 10 : 120)) pg.set(i, pg.values[i] + key) }
+        onBack: { var i = pg.code ? 3 : pg.at; if (!pg.busy) pg.set(i, pg.values[i].slice(0, -1)) }
+        onNext: pg.next()
     }
 }

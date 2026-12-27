@@ -37,6 +37,7 @@ def finish():
     os._exit(1 if failed else 0)
 
 
+USER, PASSWORD = "car", "p&ss w=rd+%\"\\1"
 TOKEN = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9." + "Q2FyVG9rZW4x" * 11 + "." + "c2lnbmF0dXJl-_" * 3
 
 
@@ -45,6 +46,7 @@ class House:
 
     def __init__(self):
         me = self
+        self.refresh, self.clients, self.flows, self.code, self.pick, self.life, self.served = set(), {}, {}, None, False, 1800, 0
         self.asked, self.calls, self.token, self.up, self.fail, self.extra = [], [], TOKEN, True, {}, ""
         self.things = {}
         for i, n, s, c in (("cover.garage_door", "Garage Door", "closed", "garage"), ("light.hall", "Hall", "off", None), ("lock.front", "Front Door", "locked", None), ("scene.evening", "Evening", "unknown", None),
@@ -69,6 +71,7 @@ class House:
                 if not me.up: self.close_connection = True; return
                 for p, status in me.fail.items():
                     if p in self.path: return self.reply(status, {"message": "no"})
+                if self.path.startswith("/auth/"): return self.auth(body)
                 if self.headers.get("Authorization") != "Bearer " + me.token: return self.reply(401, "401: Unauthorized")
                 p = self.path
                 if self.command == "GET":
@@ -82,6 +85,39 @@ class House:
                 t = me.things[i]
                 t["state"] = {"open_cover": "open", "close_cover": "closed", "turn_on": "on", "turn_off": "off", "lock": "locked", "unlock": "unlocked"}.get(service, t["state"])
                 self.reply(200, [t])
+
+            def auth(self, body):
+                p, kind = self.path, self.headers.get("Content-Type"); bad = lambda e: self.reply(400, {"error": e})
+                form = lambda step, **e: self.reply(200, {"type": "form", "flow_id": p.split("/")[-1] if step != "init" or e else flow, "handler": ["homeassistant", None], "step_id": step, "data_schema": [], "errors": e, "description_placeholders": None})
+                if p == "/auth/token":
+                    if kind != "application/x-www-form-urlencoded": return bad("invalid_request")
+                    q = dict(urllib.parse.parse_qsl(body.decode(), strict_parsing=True))
+                    if q.get("action") == "revoke": me.refresh.discard(q["token"]); self.send_response(200); self.send_header("Content-Length", "0"); self.end_headers(); return
+                    if q["grant_type"] == "authorization_code":
+                        if me.flows.pop("code " + q["code"], None) != q["client_id"]: return bad("invalid_request")
+                        me.served += 1; r = "%0128x" % (0xabc123 + me.served); me.refresh.add(r); me.clients[r] = q["client_id"]
+                    else:
+                        r = q["refresh_token"]
+                        if r not in me.refresh: return bad("invalid_grant")
+                        if me.clients[r] != q["client_id"]: return bad("invalid_request")
+                    me.served += 1; me.token = TOKEN + str(me.served)
+                    return self.reply(200, dict({"access_token": me.token, "token_type": "Bearer", "expires_in": me.life}, **({"refresh_token": r} if q["grant_type"] != "refresh_token" else {})))
+                if kind != "application/json": return self.reply(400, {"message": "Invalid JSON."})
+                q = json.loads(body); c = q["client_id"]
+                if p == "/auth/login_flow":
+                    if q["handler"] != ["homeassistant", None] or q["redirect_uri"] != c: return self.reply(400, {"message": "no"})
+                    flow = "f%031x" % len(me.asked); me.flows[flow] = "init"; return form("init")
+                f = p.split("/")[-1]; step = me.flows.get(f)
+                if not step: return self.reply(404, {"message": "Invalid flow specified"})
+                if step == "init":
+                    if (q.get("username"), q.get("password")) != (USER, PASSWORD): return form("init", base="invalid_auth")
+                    if me.code: me.flows[f] = "select_mfa_module" if me.pick else "mfa"; return form(me.flows[f])
+                elif step == "select_mfa_module":
+                    if q.get("multi_factor_auth_module") != "totp": return self.reply(400, {"message": "User input malformed"})
+                    me.flows[f] = "mfa"; return form("mfa")
+                elif q.get("code") != me.code: return form("mfa", base="invalid_code")
+                del me.flows[f]; me.flows["code " + f[::-1]] = c
+                self.reply(200, {"type": "create_entry", "flow_id": f, "handler": ["homeassistant", None], "title": "Car", "version": 1, "result": f[::-1]})
 
             def do_GET(self): self.handle_one(None)
             def do_POST(self): self.handle_one(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
@@ -163,15 +199,15 @@ class Unit:
             time.sleep(0.05)
         return self.get(path)
 
-    def stick(self, text, name="home-assistant.txt"):
-        d = os.path.join(self.root, "UH0"); os.makedirs(d, exist_ok=True)
-        open(os.path.join(d, name), "wb").write(text if isinstance(text, bytes) else text.encode())
+    def sign_in(self, address, user=USER, password=PASSWORD):
+        r = self.post("signin", address=address, user=user, password=password)
+        return self.until(lambda s: s["sign"] != "busy") if r["ok"] else dict(self.get("state"), sign_error=r["error"])
 
     def set_up(self, house, *tiles, outside=False):
-        """as a person does it: online, a stick, the things for the screen"""
-        self.post("online", on=1); self.post("setup", open=1)
-        self.stick(house.home + "\n" + (house.outside + "\n" if outside else "") + TOKEN + "\n")
-        self.until(lambda s: s["things"]); self.post("setup", open=0)
+        """as a person does it: online, signing in, the things for the screen"""
+        self.post("online", on=1); self.sign_in(house.home)
+        if outside: self.post("address", address=house.outside); self.until(lambda s: s["sign"] != "busy")
+        self.until(lambda s: s["things"])
         for t in tiles: check("chosen: " + t, self.post("tile", id=t, on=1)["ok"])
 
     # the screen's half of the shared block

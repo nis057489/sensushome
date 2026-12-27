@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Runs build/pkg/SensusHomeService.exe, the very file for the unit, in an ARM emulator, and lets it work with the
-stand-in for Home Assistant: set up from a stick, the list of things, a door, and coming home.
+stand-in for Home Assistant: signing in, the list of things, a door, and coming home.
 
   python tests/emulate.py          needs: pip install unicorn pefile, build.py package
 
@@ -254,10 +254,8 @@ def run(t):
 
 
 results = []
-from harness import House, TOKEN  # noqa: E402
+from harness import House, PASSWORD, TOKEN, USER  # noqa: E402
 house = House()
-os.makedirs(os.path.join(ROOT, "UH0"))
-open(os.path.join(ROOT, "UH0", "home-assistant.txt"), "w").write("http://10.0.0.5:8123\n" + TOKEN + "\n")
 def check(name, ok, detail=""): results.append(ok); print("%s  %s%s" % ("ok  " if ok else "FAIL", name, "" if ok else "  -> %s" % str(detail)[:700]), flush=True)
 
 
@@ -278,8 +276,8 @@ def user():
         while port is None: time.sleep(0.05)
         w32(named["SensusHomePermit"], 0)
         s = call("GET", "state"); check("it starts and answers", s["asked"] is False and abs(s["now"] - time.time()) < 5, s)
-        call("POST", "online", on=1); call("POST", "setup", open=1)
-        s = until(lambda s: s["things"]); check("set up from a stick, and the things are read", s["things"] == 7 and s["where"] == "home", (s, log[-8:]))
+        call("POST", "online", on=1); r = call("POST", "signin", address="10.0.0.5", user=USER, password=PASSWORD); check("the sign-in is taken", r["ok"], r)
+        s = until(lambda s: s["things"]); check("signed in, and the things are read", s["things"] == 7 and s["where"] == "home", (s, log[-8:]))
         call("POST", "tile", id="cover.garage_door", on=1); call("POST", "act", id="cover.garage_door", what="close"); until(lambda s: house.calls); check("a door", house.calls == [("cover", "close_cover", "cover.garage_door", "10.0.0.5")], house.calls)
         house.calls.clear(); gps(-27.47); until(lambda s: s["arrive"]["position"]); r = call("POST", "arrive", id="cover.garage_door"); check("arrival switched on", r["ok"], r)
         start = time.time(); end = start + 45
@@ -287,7 +285,7 @@ def user():
         check("away for half a minute, as in the car", call("GET", "state")["arrive"]["left"] and not house.calls and time.time() - start > 28, time.time() - start)
         for _ in range(12): gps(-27.4705); time.sleep(0.5); call("GET", "state")
         check("home again: the garage opens, once", house.calls == [("cover", "open_cover", "cover.garage_door", "10.0.0.5")], (house.calls, log[-8:]))
-        said = "\n".join(map(str, log)); check("no address, place, name or token in the log", "connected" in said and not [w for w in ("10.0.0.5", "8123", "27.4", "arage", TOKEN[:20]) if w in said], said)
+        said = "\n".join(map(str, log)); check("no address, place, name or token in the log", "connected" in said and not [w for w in ("10.0.0.5", "8123", "27.4", "arage", TOKEN[:20], "p&ss", list(house.refresh)[0][-20:]) if w in said], said)
     except Exception: check("no surprise", False, traceback.format_exc())
     results.append(None)
 

@@ -3,7 +3,8 @@
  *   GET  /api/state                 what is going on, and the chosen things; the screen asks every second or two while it is seen
  *   GET  /api/things                all things there are to choose from
  *   GET  /api/log                   the end of the service's log
- *   POST /api/online?on=0|1  /api/refresh  /api/list  /api/forget  /api/setup?open=0|1
+ *   POST /api/online?on=0|1  /api/refresh  /api/list  /api/forget
+ *   POST /api/signin?address=&user=&password=   /api/code?code=   /api/address?address=
  *   POST /api/tile?id=&on=0|1       puts one on the screen or takes it away
  *   POST /api/act?id=&what=         open close stop, on off toggle, lock unlock, start
  *   POST /api/arrive?id=            what is done on coming home; no id: nothing */
@@ -84,7 +85,16 @@ static const char *post(const char *path, const char *q, int *known)
   if (st_eq(path, "/api/refresh")) return home_refresh();
   if (st_eq(path, "/api/list")) return home_list();
   if (st_eq(path, "/api/forget")) return home_forget();
-  if (st_eq(path, "/api/setup")) return home_setup_page(number(q, "open", 0) == 1);
+  if (st_eq(path, "/api/signin")) {
+    static char address[160], user[120], password[260];
+    const char *e;
+    query(q, "address", address, sizeof address); query(q, "user", user, sizeof user); query(q, "password", password, sizeof password);
+    e = home_sign_in(address, user, password);
+    memset(password, 0, sizeof password);
+    return e;
+  }
+  if (st_eq(path, "/api/code")) { query(q, "code", a, sizeof a); return home_code(a); }
+  if (st_eq(path, "/api/address")) { static char address[160]; query(q, "address", address, sizeof address); return home_address(address); }
   if (st_eq(path, "/api/tile")) { query(q, "id", a, sizeof a); return home_tile(a, number(q, "on", 0) == 1); }
   if (st_eq(path, "/api/act")) { query(q, "id", a, sizeof a); query(q, "what", b, 8); return home_act(a, b); }
   if (st_eq(path, "/api/arrive")) { query(q, "id", a, sizeof a); return home_arrive(a); }
@@ -126,6 +136,7 @@ static void handle(int s)
   n = (u32)st_fmt(head, sizeof head, "HTTP/1.1 %d %s\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: %u\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", status, status == 200 ? "OK" : "Error", out.len);
   if (pl_send(s, head, n) == 0 && out.len) pl_send(s, out.p, out.len);
   sb_free(&out);
+  memset(req, 0, sizeof req);                          /* a password may have been in it */
 }
 
 /* The unit's update ends only the screen: the service of the version before goes on. 1: it was one, and it ends. */

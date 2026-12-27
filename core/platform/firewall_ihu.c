@@ -28,15 +28,15 @@ static const fw_guid OUR_SUBLAYER = { 0xc48f1d72, 0x2e63, 0x4a19, { 0x8d, 0x35, 
  * sublayer, such as the unit's own, still wins, whatever the weights: the rule is accepted with 0 and
  * connect still says 10013. The session is a dynamic one: the rules last as long as it is open, so it
  * stays open while they are wanted, and closing it takes them back. */
-int pl_allow_out(int on, u16 home_port)
+int pl_allow_out(int on, u16 port, u16 port2)      /* the ports of the address at home and of the one from outside; 0: none */
 {
   /* fwpuclnt.dll, resolved at run time (it is a system component, not in our import table) */
   typedef DWORD (*openfn)(const wchar_t *, u32, void *, const void *, HANDLE *);
   typedef DWORD (*h1fn)(HANDLE);
   typedef DWORD (*subfn)(HANDLE, const fw_sublayer *, void *);
   typedef DWORD (*addfn)(HANDLE, const fw_filter *, void *, void *);
-  const struct { u8 proto; u16 port; } RULE[3] = { { 6, 443 }, { 17, 53 }, { 6, home_port } };
-  static u16 now_port;
+  const struct { u8 proto; u16 port; } RULE[4] = { { 6, 443 }, { 17, 53 }, { 6, port }, { 6, port2 } };
+  static u16 now_port, now_port2;
   static const u32 HIGH[2] = { 0xffffffffu, 0xffffffffu };
   static HANDLE eng;                                  /* open: the rules are in force */
   HANDLE m = LoadLibraryW(L"fwpuclnt.dll");
@@ -50,13 +50,13 @@ int pl_allow_out(int on, u16 home_port)
   int i;
   if (!fopen_ || !fclose_ || !fsub || !fadd) return -1;
   if (eng) {
-    if (on && now_port == home_port) return 0;
+    if (on && now_port == port && now_port2 == port2) return 0;
     r = fclose_(eng);                                 /* also for another port: all rules anew */
     if (r) return (int)r;
     eng = 0;
   }
   if (!on) return 0;
-  now_port = home_port;
+  now_port = port; now_port2 = port2;
   memset(&ses, 0, sizeof ses);
   ses.name = ses.text = L"Smart Home app"; ses.flags = 1;      /* FWPM_SESSION_FLAG_DYNAMIC */
   r = fopen_(0, 10, 0, &ses, &eng);                   /* 10: RPC_C_AUTHN_WINNT */
@@ -66,10 +66,11 @@ int pl_allow_out(int on, u16 home_port)
   r = fsub(eng, &s, 0);
   if (r == 0x80320009u) r = 0;                        /* already there */
   if (r) pl_log("firewall: sublayer %x", (u32)r);
-  for (i = 0; i < (home_port && home_port != 443 ? 3 : 2) && !r; i++) {
+  for (i = 0; i < 4 && !r; i++) {
     fw_filter f;
     fw_cond c[2];
     u32 id[2] = { 0, 0 };
+    if (i >= 2 && (!RULE[i].port || RULE[i].port == 443 || (i == 3 && port2 == port))) continue;
     memset(&f, 0, sizeof f);
     memset(c, 0, sizeof c);
     c[0].field = COND_PROTOCOL; c[0].value.type = 1; c[0].value.v.u = RULE[i].proto;

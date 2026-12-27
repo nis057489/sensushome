@@ -30,7 +30,9 @@ void home_state_json(st_buf *b);
 void home_things_json(st_buf *b);
 /* 0: done, else why not */
 const char *home_online(int on);
-const char *home_setup_page(int open);                /* the screen waits for a stick */
+const char *home_sign_in(const char *address, const char *user, const char *password);      /* begins it; home_state_json tells what comes of it */
+const char *home_code(const char *code);              /* the second step, for users who have one */
+const char *home_address(const char *address);        /* a second address of the same Home Assistant, or another one in place of the old */
 const char *home_forget(void);
 const char *home_tile(const char *id, int on);
 const char *home_list(void);                          /* reads all things anew */

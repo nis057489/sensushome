@@ -1,8 +1,11 @@
-/* home.c - Home Assistant: its address and token, the things chosen for the screen, doing something with one of them, and
+/* home.c - Home Assistant: its address, signing in to it, the things chosen for the screen, doing something with one of them, and
  * the one thing that is done when the car comes home (arrive.c says when that is).
  *
  * One thread does everything on the network, one thing after the other. Nothing goes online before the user has said yes.
- * The token never goes into the log or to the screen, and over plain http only to an address in a home network. */
+ *
+ * The user signs in on the screen with name and password, as in Home Assistant's own app. The password is used once and
+ * not kept; what is kept is the "refresh token" that Home Assistant gives for it, and with that an access token is asked
+ * for every half hour. Neither ever goes into the log or to the screen, and over plain http only to an address in a home network. */
 #include "app.h"
 #include "platform/platform.h"
 #include "net/net.h"
@@ -25,16 +28,24 @@ static const struct { const char *name, *on, *off; } DOMAIN[] = {      /* the se
 enum { DOMAINS = sizeof DOMAIN / sizeof DOMAIN[0], COVER = 0, LOCK = 1 };
 
 static int g_online, g_asked, g_test;
-static char g_local[140], g_remote[140], g_token[600];      /* addresses without a / at the end */
+static char g_local[140], g_remote[140];              /* addresses without a / at the end */
+static char g_refresh[300], g_client[142];            /* what signing in gave; the address it was done at, which goes with it */
+static char g_access[600];                            /* good for half an hour, never saved */
+static u32 g_access_at, g_access_ms;
+/* Signing in. Set by the screen, taken by the thread */
+static enum { S_NONE, S_START, S_BUSY, S_CODE, S_GO_CODE, S_ADDRESS, S_DONE } g_sign;
+static char g_sign_base[140], g_sign_flow[80], g_sign_error[200], g_user[120], g_password[260], g_code[20];
+static int g_sign_home;
+static char g_drop[300], g_drop_base[140];            /* a sign-in that Home Assistant is to forget */
 static thing g_tile[TILES_MAX], g_thing[THINGS_MAX];
 static u32 g_tiles, g_things, g_things_at, g_shown_at, g_ever_shown, g_stamp = 1;
 static char g_arrive_id[100], g_arrive_name[64];
-static int g_page, g_want_list, g_busy, g_force;
+static int g_want_list, g_busy, g_force;
 static wish g_wish;                                   /* what the user has tapped; id "": nothing */
 static char g_error[260], g_said[160];                /* what is wrong; what came of the last tap */
 static u32 g_said_n;                                  /* grows with each g_said */
 static enum { NOWHERE_, AT_HOME, REMOTE } g_where;    /* how it was reached the last time */
-static u32 g_local_at, g_local_bad, g_polled_at, g_quick_until, g_stick_at, g_fail, g_gps_seq;
+static u32 g_local_at, g_local_bad, g_polled_at, g_quick_until, g_fail, g_gps_seq;
 static int g_lat, g_lon;
 static arrival g_arr;
 static arrive_times g_times = { 30000, 180000, 900000 };
@@ -46,7 +57,7 @@ static int stopped(void) { return !g_online; }
 /* how long ago; times are kept with their last bit set (0 is "never"), so one may be a millisecond ahead */
 static u32 since(u32 t) { u32 d = pl_ticks() - t; return (int)d < 0 ? 0 : d; }
 static int shown(void) { return g_ever_shown && since(g_shown_at) < (g_test ? 2000u : SHOWN_MS); }
-static int set_up(void) { return g_token[0] && (g_local[0] || g_remote[0]); }
+static int set_up(void) { return g_refresh[0] && (g_local[0] || g_remote[0]); }
 static void changed(void) { g_stamp++; }
 
 static int domain_of(const char *id)
@@ -75,7 +86,7 @@ static void save(void)
   sb_init(&b);
   sb_fmt(&b, "{\"online\":%s,\"asked\":%s,\"local\":", g_online ? "true" : "false", g_asked ? "true" : "false");
   sb_json(&b, g_local); sb_str(&b, ",\"remote\":"); sb_json(&b, g_remote);
-  sb_str(&b, ",\"token\":"); sb_json(&b, g_token);
+  sb_str(&b, ",\"refresh\":"); sb_json(&b, g_refresh); sb_str(&b, ",\"client\":"); sb_json(&b, g_client);
   if (g_arr.known) sb_fmt(&b, ",\"home\":true,\"lat\":%d,\"lon\":%d", g_arr.home_lat, g_arr.home_lon);
   sb_str(&b, ",\"arrive\":"); sb_json(&b, g_arrive_id); sb_str(&b, ",\"arrive_name\":"); sb_json(&b, g_arrive_name);
   sb_str(&b, ",\"tiles\":[");
@@ -102,7 +113,7 @@ static void load(void)
   if ((o = js_parse(t, n, &a)) != 0) {
     g_online = js_bool(o, "online", 0); g_asked = js_bool(o, "asked", 0);
     st_copy(g_local, sizeof g_local, js_str(o, "local", "")); st_copy(g_remote, sizeof g_remote, js_str(o, "remote", ""));
-    st_copy(g_token, sizeof g_token, js_str(o, "token", ""));
+    st_copy(g_refresh, sizeof g_refresh, js_str(o, "refresh", "")); st_copy(g_client, sizeof g_client, js_str(o, "client", ""));
     g_arr.known = js_bool(o, "home", 0); g_arr.home_lat = (int)js_real(o, "lat", 0); g_arr.home_lon = (int)js_real(o, "lon", 0);
     if (id_ok(js_str(o, "arrive", ""))) { st_copy(g_arrive_id, sizeof g_arrive_id, js_str(o, "arrive", "")); st_copy(g_arrive_name, sizeof g_arrive_name, js_str(o, "arrive_name", "")); }
     for (r = js_get(o, "tiles") ? js_get(o, "tiles")->child : 0; r && g_tiles < TILES_MAX; r = r->next) {
@@ -116,106 +127,49 @@ static void load(void)
   pl_free(t);
 }
 
-/* ---- the address and the token, from a text file on a USB stick ------------------------------------------------------ */
+/* ---- addresses, as people type them ------------------------------------------------------------------------ */
 
-static int token_char(char c) { return st_isdigit(c) || c == '-' || c == '_' || c == '.' || (st_lower(c) >= 'a' && st_lower(c) <= 'z'); }
-
-/* "http://192.168.1.10:8123" from any address into it; 0: not one that may be used */
-static int take_address(const char *p, u32 n, char *out, u32 cap, int *home)
+/* "192.168.1.10" -> "http://192.168.1.10:8123", "my.house.example" -> "https://my.house.example"; what comes after the name is
+ * dropped. 0: fine, else why not */
+static const char *take_address(const char *typed, char *out, u32 cap, int *home)
 {
-  char url[140], host[128];
-  u32 i, start, h = 0;
-  if (n >= sizeof url) return 0;
-  memcpy(url, p, n); url[n] = 0;
-  start = st_istarts(url, "https://") ? 8 : 7;
-  for (i = start; url[i] && url[i] != '/' && url[i] != '?' && url[i] != '#'; i++) {}      /* what comes after the name is a page of it */
-  url[i] = 0;
-  for (i = start; url[i] && url[i] != ':' && h + 1 < sizeof host; i++) host[h++] = url[i];
+  char url[200], host[128];
+  u32 i, start, h = 0, n;
+  int schemed, numbers;
+  while (*typed == ' ') typed++;
+  schemed = st_istarts(typed, "http://") || st_istarts(typed, "https://");
+  for (i = schemed ? (st_istarts(typed, "https://") ? 8 : 7) : 0; typed[i] && typed[i] != ':' && typed[i] != '/' && typed[i] != ' ' && h + 1 < sizeof host; i++) host[h++] = st_lower(typed[i]);
   host[h] = 0;
-  if (!http_url_ok(url)) return 0;
-  *home = http_private(host) || (g_test && st_eq(host, "127.0.0.1"));
+  if (!h) return "Type the address of your Home Assistant.";
+  numbers = http_private(host) || (g_test && st_eq(host, "127.0.0.1"));
+  if (h > 6 && st_eq(host + h - 6, ".local")) return "The car cannot look up .local names. Type the address in numbers, such as 192.168.1.10.";
+  if (st_len(typed) >= 130) return "This address is too long.";
+  st_fmt(url, sizeof url, "%s%s", schemed ? "" : numbers ? "http://" : "https://", typed);
+  start = st_istarts(url, "https://") ? 8 : 7;
+  for (i = start; url[i] && url[i] != '/' && url[i] != '?' && url[i] != '#' && url[i] != ' '; i++) {}
+  url[i] = 0;
+  if (!schemed && numbers && !st_find(url + start, ":")) st_cat(url, sizeof url, ":8123");
+  n = st_len(url);
+  for (i = 0; i < n; i++) url[i] = st_lower(url[i]);
+  if (!http_url_ok(url)) return start == 7 && url[7] ? "From outside only https:// is safe. An address at home must be in numbers, such as 192.168.1.10." : "This is not an address.";
+  *home = numbers;
   st_copy(out, cap, url);
-  return 1;
+  return 0;
 }
 
-/* An address or two and the token, in any order and with any words around them. 1: all there is needed */
-static int read_setup(const char *path)
+static u16 port_of(const char *url)
 {
-  u32 n = 0, i, j, k;
-  char *t = pl_read_all(path, &n, 65536), local[140] = "", remote[140] = "", one[140], token[600] = "";
-  int home, plain_name = 0;
-  if (!t) return 0;
-  for (i = j = 0; i < n; i++) if (t[i]) t[j++] = t[i];      /* Notepad's "Unicode" has a 0 after every letter */
-  n = j; t[n] = 0;
-  for (i = 0; i < n; i++) {
-    if (st_istarts(t + i, "http://") || st_istarts(t + i, "https://")) {
-      for (k = 0; i + k < n && (u8)t[i + k] > ' ' && t[i + k] != '"' && t[i + k] != '\'' && t[i + k] != '<' && t[i + k] != '>'; k++) {}
-      if (take_address(t + i, k, one, sizeof one, &home)) { if (home) st_copy(local, sizeof local, one); else st_copy(remote, sizeof remote, one); }
-      else plain_name = 1;
-      i += k;
-    } else if (token_char(t[i])) {
-      u32 dots = 0;
-      for (k = 0; i + k < n && token_char(t[i + k]); k++) dots += t[i + k] == '.';
-      if (k >= 100 && k < sizeof token && dots == 2) { memcpy(token, t + i, k); token[k] = 0; }      /* the shape of all its tokens */
-      i += k;
-    }
-  }
-  memset(t, 0, n); pl_free(t);
-  if (!token[0] || (!local[0] && !remote[0])) {
-    st_copy(g_error, sizeof g_error, !token[0] ? "The file on the stick has no complete token in it." : plain_name ? "A home address must be numbers, such as http://192.168.1.10:8123. Any other needs https." : "The file on the stick has no address in it.");
-    return 0;
-  }
-  if (st_eq(local, g_local) && st_eq(remote, g_remote) && st_eq(token, g_token)) return 0;
-  if (!st_eq(local, g_local)) { g_arr.known = g_arr.left = 0; g_arrive_id[0] = 0; }      /* another home */
-  st_copy(g_local, sizeof g_local, local); st_copy(g_remote, sizeof g_remote, remote); st_copy(g_token, sizeof g_token, token);
-  return 1;
-}
-
-typedef struct { char dir[60]; int found; } stick;
-
-static void on_file(void *ctx, const char *name, int isdir)
-{
-  stick *s = ctx;
-  char path[300], low[80];
-  u32 i, n = st_len(name);
-  if (isdir || s->found || n < 7 || n >= sizeof low) return;
-  for (i = 0; i <= n; i++) low[i] = st_lower(name[i]);
-  if (!st_eq(low + n - 4, ".txt") || !st_find(low, "home") || !st_find(low, "assistant")) return;
-  st_fmt(path, sizeof path, "%s\\%s", s->dir, name);
-  s->found = read_setup(path);
-}
-
-static void on_stick(void *ctx, const char *name, int isdir)
-{
-  stick *s = ctx;
-  if (!isdir || !st_istarts(name, "UH") || st_len(name) > 50) return;
-  st_fmt(s->dir, sizeof s->dir, "\\%s", name);
-  pl_list(s->dir, on_file, s);
-}
-
-static u16 home_port(void)
-{
-  const char *p = g_local[0] ? g_local + 7 : "";
+  int tls = st_starts(url, "https://");
+  const char *p;
   u32 v = 0;
-  if (!g_local[0]) return 0;
-  while (*p && *p != ':') p++;
-  if (st_starts(g_local, "https://")) { for (p = g_local + 8; *p && *p != ':'; p++) {} if (!*p) return 443; }
-  if (!*p) return 80;
+  if (!url[0]) return 0;
+  for (p = url + (tls ? 8 : 7); *p && *p != ':'; p++) {}
+  if (!*p) return tls ? 443 : 80;
   for (p++; st_isdigit(*p); p++) v = v * 10 + (u32)(*p - '0');
   return (u16)v;
 }
 
-static void look_for_stick(void)
-{
-  stick s;
-  memset(&s, 0, sizeof s);
-  pl_list("\\", on_stick, &s);
-  if (!s.found) return;
-  pl_log("set up from a USB stick: an address at home %d, one from outside %d", g_local[0] != 0, g_remote[0] != 0);      /* never which */
-  g_error[0] = 0; g_fail = 0; g_local_bad = 0; g_force = g_want_list = 1; g_things = 0; g_where = NOWHERE_;
-  if (g_online) pl_allow_out(1, home_port());
-  save(); changed();
-}
+static int allow(int on) { return pl_allow_out(on, port_of(g_local), port_of(g_remote)); }
 
 /* ---- talking to it ---------------------------------------------------------------------- */
 
@@ -225,24 +179,98 @@ static int into_buf(void *ctx, const u8 *p, u32 n) { sb_add(ctx, p, n); return (
  * network, and it is not to be shown the token. Without a position there is nothing to go by. */
 static int home_worth_it(void) { return g_local[0] && !(g_arr.known && g_arr.metres > FAR_FROM_HOME && since(g_arr.fix_at) < 600000u); }
 
+static void sb_form(st_buf *b, const char *key, const char *v)
+{
+  sb_str(b, b->len ? "&" : ""); sb_str(b, key); sb_str(b, "=");
+  for (; *v; v++) {
+    if (st_isdigit(*v) || (st_lower(*v) >= 'a' && st_lower(*v) <= 'z') || *v == '-' || *v == '_' || *v == '.') sb_add(b, v, 1);
+    else sb_fmt(b, "%%%x%x", (u32)(u8)*v >> 4, (u32)(u8)*v & 15);
+  }
+}
+
+static void wipe(st_buf *b) { if (b->p) memset(b->p, 0, b->len); sb_free(b); }
+
+/* A question that needs no token. 0: answered with 200, *o has it (js_free(a), then wipe(out)); else the status, or -1 */
+static int plain(const char *base, const char *path, st_buf *body, int form, st_buf *out, js_arena *a, js_node **o)
+{
+  char url[240], err[260] = "";
+  st_sink s;
+  int rc;
+  *o = 0;
+  sb_init(out);
+  if (body->failed) return -1;
+  memset(&s, 0, sizeof s);
+  st_fmt(url, sizeof url, "%s%s", base, path);
+  sb_add(body, "", 1); body->len--;
+  s.data = into_buf; s.ctx = out; s.max = 65536; s.body = body->p; s.form = form;
+  http_background(stopped);
+  rc = body->failed ? -1 : http_get(url, &s, err, sizeof err);
+  if (!rc) {
+    sb_add(out, "", 1);
+    if (!out->failed) *o = out->len > 1 ? js_parse(out->p, out->len - 1, a) : 0;
+    return 0;
+  }
+  if (!s.status) pl_log("signing in: %s", err);
+  return s.status ? (int)s.status : -1;
+}
+
+/* a new access token, from the address that is to be used next. 0 ok, else the status, or -1 */
+static int renew(const char *base)
+{
+  st_buf b, out;
+  js_arena a;
+  js_node *o;
+  u32 life;
+  int rc;
+  sb_init(&b);
+  sb_form(&b, "grant_type", "refresh_token"); sb_form(&b, "refresh_token", g_refresh); sb_form(&b, "client_id", g_client);
+  rc = plain(base, "/auth/token", &b, 1, &out, &a, &o);
+  g_access[0] = 0;
+  if (!rc) {
+    rc = -1;
+    if (o) {
+      const char *t = js_str(o, "access_token", "");
+      if (t[0] && st_len(t) < sizeof g_access) {
+        st_copy(g_access, sizeof g_access, t);
+        life = js_num(o, "expires_in", 1800);
+        g_access_ms = (life < 120 ? life / 2 : life > 86400 ? 86400 : life - 60) * 1000u; g_access_at = pl_ticks() | 1u;
+        rc = 0;
+      }
+      js_free(&a);
+    }
+  }
+  wipe(&b); wipe(&out);
+  return rc;
+}
+
 /* One request to one of the addresses. 0 ok; *sent: it may have arrived, though there was no good answer */
 static int ask(const char *base, const char *path, const char *body, int (*data)(void *, const u8 *, u32), void *ctx, u32 max, int *sent)
 {
   char url[300], header[660], err[260] = "";
   st_sink s;
-  int rc;
-  memset(&s, 0, sizeof s);
-  st_fmt(url, sizeof url, "%s%s", base, path);
-  st_copy(header, sizeof header, "Authorization: Bearer "); st_cat(header, sizeof header, g_token);
-  s.data = data; s.ctx = ctx; s.max = max; s.header = header; s.body = body;
-  http_background(stopped);
-  rc = http_get(url, &s, err, sizeof err);
-  memset(header, 0, sizeof header);
-  if (sent) *sent = !st_starts(err, "Cannot reach");
-  if (!rc) { g_where = base == g_local ? AT_HOME : REMOTE; if (base == g_local) g_local_at = pl_ticks() | 1u; return 0; }
+  int rc, again, old = 0;
+  if (sent) *sent = 0;
+  for (again = 0; ; again++) {
+    memset(&s, 0, sizeof s);
+    if (!g_access[0] || since(g_access_at) >= g_access_ms) {
+      rc = renew(base);
+      if (rc) { if (rc > 0) s.status = (u32)rc; old = rc == 400 || rc == 401; st_copy(err, sizeof err, "no access"); break; }
+    }
+    st_fmt(url, sizeof url, "%s%s", base, path);
+    st_copy(header, sizeof header, "Authorization: Bearer "); st_cat(header, sizeof header, g_access);
+    s.data = data; s.ctx = ctx; s.max = max; s.header = header; s.body = body;
+    http_background(stopped);
+    rc = http_get(url, &s, err, sizeof err);
+    memset(header, 0, sizeof header);
+    if (sent) *sent = !st_starts(err, "Cannot reach");
+    if (!rc) { g_where = base == g_local ? AT_HOME : REMOTE; if (base == g_local) g_local_at = pl_ticks() | 1u; return 0; }
+    if (s.status != 401) break;
+    g_access[0] = 0;                                  /* refused, so nothing was done: once more with a new one */
+    if (again) { old = 1; break; }
+  }
   pl_lock();
-  if (s.status == 401) st_copy(g_error, sizeof g_error, "Home Assistant did not accept the token.");
-  else if (s.status == 403) st_copy(g_error, sizeof g_error, "Home Assistant has blocked the car, or the user of the token may not do this.");
+  if (old) st_copy(g_error, sizeof g_error, "Home Assistant no longer accepts the car. Sign in again in Settings.");
+  else if (s.status == 403) st_copy(g_error, sizeof g_error, "Home Assistant has blocked the car, or this user may not do this.");
   else if (s.status == 404) st_copy(g_error, sizeof g_error, "Home Assistant does not know this any more.");
   else if (s.status >= 400) st_fmt(g_error, sizeof g_error, "Home Assistant answered %u.", s.status);
   else if (st_find(err, "ertificate") || st_find(err, "ecure")) st_copy(g_error, sizeof g_error, err);
@@ -250,6 +278,161 @@ static int ask(const char *base, const char *path, const char *body, int (*data)
   pl_unlock();
   pl_log("%s: %s", base == g_local ? "at home" : "from outside", s.status ? g_error : err);
   return s.status ? (int)s.status : -1;
+}
+
+/* ---- signing in: Home Assistant's own login flow, https://developers.home-assistant.io/docs/auth_api ------------------- */
+
+static void sign_end(const char *error)
+{
+  pl_lock();
+  g_sign = error ? S_NONE : S_DONE;
+  st_copy(g_sign_error, sizeof g_sign_error, error ? error : "");
+  memset(g_password, 0, sizeof g_password); memset(g_code, 0, sizeof g_code); g_sign_flow[0] = 0;
+  changed();
+  pl_unlock();
+  pl_log("signing in: %s", error ? error : "done");
+}
+
+static const char *why_not(int rc)
+{
+  return rc < 0 ? (g_sign_home ? "Nothing answers at this address. Is the car on your home Wi-Fi?" : "Nothing answers at this address, or the connection is not secure.")
+       : rc == 403 ? "Home Assistant has blocked the car or this user." : rc >= 500 ? "Home Assistant has a problem. Try again later." : "There is no Home Assistant at this address.";
+}
+
+/* Is it a Home Assistant? Asked before it is told anything. 0: yes, and flow has the number of the sign-in that it began */
+static int begin(const char *base, const char *client, char *flow, u32 cap)
+{
+  st_buf b, out;
+  js_arena a;
+  js_node *o;
+  const char *p;
+  int rc;
+  sb_init(&b);
+  sb_str(&b, "{\"client_id\":"); sb_json(&b, client); sb_str(&b, ",\"redirect_uri\":"); sb_json(&b, client); sb_str(&b, ",\"handler\":[\"homeassistant\",null]}");
+  rc = plain(base, "/auth/login_flow", &b, 0, &out, &a, &o);
+  if (!rc) {
+    st_copy(flow, cap, o ? js_str(o, "flow_id", "") : "");
+    for (p = flow; st_isdigit(*p) || (st_lower(*p) >= 'a' && st_lower(*p) <= 'z') || *p == '-' || *p == '_'; p++) {}      /* it becomes part of an address */
+    if (!flow[0] || *p) { flow[0] = 0; rc = 404; }
+    if (o) js_free(&a);
+  }
+  wipe(&b); wipe(&out);
+  return rc;
+}
+
+static void forget_there(const char *base, const char *token)
+{
+  st_buf b, out;
+  js_arena a;
+  js_node *o;
+  int rc;
+  sb_init(&b); sb_form(&b, "token", token); sb_form(&b, "action", "revoke");
+  rc = plain(base, "/auth/token", &b, 1, &out, &a, &o);
+  if (o) js_free(&a);
+  wipe(&b); wipe(&out);
+  pl_log("signed out in Home Assistant: %d", rc);
+}
+
+/* the last step: the code for the tokens, and all of it is kept */
+static void sign_finish(const char *client, const char *code)
+{
+  st_buf b, out;
+  js_arena a;
+  js_node *o;
+  const char *t = "";
+  int rc;
+  sb_init(&b);
+  sb_form(&b, "grant_type", "authorization_code"); sb_form(&b, "code", code); sb_form(&b, "client_id", client);
+  rc = plain(g_sign_base, "/auth/token", &b, 1, &out, &a, &o);
+  if (!rc && o) t = js_str(o, "refresh_token", "");
+  if (rc || !t[0] || st_len(t) >= sizeof g_refresh) sign_end(rc ? why_not(rc) : "Home Assistant's answer could not be read.");
+  else {
+    char *here = g_sign_home ? g_local : g_remote, *other = g_sign_home ? g_remote : g_local;
+    pl_lock();
+    if (g_refresh[0]) { st_copy(g_drop, sizeof g_drop, g_refresh); st_copy(g_drop_base, sizeof g_drop_base, g_sign_base); }
+    if (!st_eq(here, g_sign_base)) {                  /* perhaps another house: nothing of the old one stays */
+      if (here[0] || other[0]) { g_tiles = 0; g_arrive_id[0] = g_arrive_name[0] = 0; g_arr.known = g_arr.left = 0; }
+      other[0] = 0; st_copy(here, sizeof g_local, g_sign_base);
+    }
+    st_copy(g_refresh, sizeof g_refresh, t); st_copy(g_client, sizeof g_client, client);
+    g_access[0] = g_error[0] = 0; g_fail = 0; g_local_bad = 0; g_force = g_want_list = 1; g_things = 0; g_where = NOWHERE_;
+    allow(1);
+    save();
+    pl_unlock();
+    sign_end(0);
+  }
+  if (o) js_free(&a);
+  wipe(&b); wipe(&out);
+}
+
+static void do_sign(int from)
+{
+  char client[142], path[120], code[200] = "", flow[80];
+  const char *error = 0;
+  st_buf b, out;
+  js_arena a;
+  js_node *o;
+  int rc, step;
+  st_fmt(client, sizeof client, "%s/", g_sign_base);
+  pl_allow_out(1, port_of(g_sign_base), port_of(g_local[0] && !g_sign_home ? g_local : g_remote));
+  if (from == S_START) {
+    rc = begin(g_sign_base, client, flow, sizeof flow);
+    if (rc) { sign_end(why_not(rc)); return; }
+    st_copy(g_sign_flow, sizeof g_sign_flow, flow);
+  }
+  st_fmt(path, sizeof path, "/auth/login_flow/%s", g_sign_flow);
+  for (step = 0; step < 3 && !error && !code[0]; step++) {
+    const char *type, *id, *wrong;
+    sb_init(&b);
+    sb_str(&b, "{\"client_id\":"); sb_json(&b, client);
+    if (from == S_START) { sb_str(&b, ",\"username\":"); sb_json(&b, g_user); sb_str(&b, ",\"password\":"); sb_json(&b, g_password); }
+    else if (from == S_GO_CODE) { sb_str(&b, ",\"code\":"); sb_json(&b, g_code); }
+    else sb_str(&b, ",\"multi_factor_auth_module\":\"totp\"");      /* of several second steps, the app with the codes */
+    sb_str(&b, "}");
+    rc = plain(g_sign_base, path, &b, 0, &out, &a, &o);
+    wipe(&b);
+    if (rc) error = rc == 404 ? "That took too long. Sign in again." : why_not(rc);
+    else if (!o) error = "Home Assistant's answer could not be read.";
+    else {
+      type = js_str(o, "type", ""); id = js_str(o, "step_id", ""); wrong = js_str(js_get(o, "errors"), "base", "");
+      if (st_eq(type, "create_entry")) { st_copy(code, sizeof code, js_str(o, "result", "")); if (!code[0]) error = "Home Assistant's answer could not be read."; }
+      else if (st_eq(type, "form") && st_eq(wrong, "invalid_auth")) error = "The user name or the password is wrong.";
+      else if (st_eq(type, "form") && st_eq(id, "mfa")) {
+        pl_lock(); g_sign = S_CODE; memset(g_password, 0, sizeof g_password); memset(g_code, 0, sizeof g_code);
+        st_copy(g_sign_error, sizeof g_sign_error, st_eq(wrong, "invalid_code") ? "That code is not right." : ""); changed(); pl_unlock();
+        js_free(&a); wipe(&out);
+        return;
+      }
+      else if (st_eq(type, "form") && st_eq(id, "select_mfa_module") && !wrong[0]) from = S_NONE;
+      else error = "Home Assistant ended the sign-in. Try again.";
+      js_free(&a);
+    }
+    wipe(&out);
+  }
+  if (error || !code[0]) sign_end(error ? error : "Home Assistant ended the sign-in. Try again.");
+  else sign_finish(client, code);
+  memset(code, 0, sizeof code);
+  if (g_online) allow(1);
+}
+
+/* Another address of the same Home Assistant: it is the same if it knows this sign-in */
+static void do_address(void)
+{
+  char flow[80];
+  int rc;
+  pl_allow_out(1, port_of(g_sign_base), port_of(g_sign_home ? g_remote : g_local));
+  rc = begin(g_sign_base, g_client, flow, sizeof flow);
+  if (rc) sign_end(why_not(rc));
+  else if ((rc = renew(g_sign_base)) != 0) sign_end(rc == 400 ? "This is another Home Assistant, or it no longer knows the car. Sign in there." : why_not(rc));
+  else {
+    pl_lock();
+    st_copy(g_sign_home ? g_local : g_remote, sizeof g_local, g_sign_base);
+    g_local_bad = 0; g_force = 1; g_fail = 0; g_error[0] = 0;
+    save();
+    pl_unlock();
+    sign_end(0);
+  }
+  if (g_online) allow(1);
 }
 
 /* by the way that is there: home first */
@@ -501,12 +684,13 @@ static void worker(void *arg)
 {
   (void)arg;
   for (;; pl_sleep(100)) {
-    int what = 0;
+    int what = 0, sign = S_NONE;
     u32 every;
     pl_lock();
     follow_car();
-    if (g_page && shown() && over(g_stick_at, g_test ? 300u : 3000u)) { g_stick_at = pl_ticks() | 1u; look_for_stick(); }
-    if (g_online && set_up()) {
+    if (g_online && (g_sign == S_START || g_sign == S_GO_CODE || g_sign == S_ADDRESS)) { sign = g_sign; g_sign = S_BUSY; }
+    if (sign) {}
+    else if (g_online && set_up()) {
       every = g_test ? 300u : g_quick_until && (int)(g_quick_until - pl_ticks()) > 0 ? 2000u : g_fail ? 5000u * g_fail : g_where == REMOTE ? 15000u : 5000u;
       if (g_wish.id[0]) what = 1;
       else if (g_arrive_id[0] && g_local[0] && arrive_due(&g_arr, &g_times, pl_ticks()) && over(g_probe_at, g_test ? 200u : 3000u)) { what = 2; g_probe_at = pl_ticks() | 1u; }
@@ -517,6 +701,8 @@ static void worker(void *arg)
     } else if (g_wish.id[0]) g_wish.id[0] = 0;
     tile();
     pl_unlock();
+    if (sign == S_ADDRESS) do_address(); else if (sign) do_sign(sign);
+    if (g_drop[0] && g_online) { forget_there(g_drop_base, g_drop); memset(g_drop, 0, sizeof g_drop); }
     if (what == 1) do_wish(); else if (what == 2) come_home(); else if (what == 3) read_all(); else if (what == 4) { read_tiles(); g_polled_at = pl_ticks() | 1u; }
     g_busy = 0;
     if (!shown()) permit_release();
@@ -529,7 +715,7 @@ void home_start(int test)
   if (test) { http_allow_plain(1); g_times.away_ms = 600; g_times.fix_ms = 4000; g_times.near_ms = 5000; }
   g_arr.metres = -1;
   load();
-  if (g_online) pl_log("going online is allowed: %x", (u32)pl_allow_out(1, home_port()));
+  if (g_online) pl_log("going online is allowed: %x", (u32)allow(1));
   pl_thread(worker, 0);
 }
 
@@ -539,7 +725,7 @@ void home_shown(void) { g_shown_at = pl_ticks(); g_ever_shown = 1; }
 
 const char *home_online(int on)
 {
-  int r = pl_allow_out(on, home_port());
+  int r = allow(on);
   pl_lock();
   g_online = on; g_asked = 1; g_error[0] = 0; g_fail = 0; g_force = 1; if (on && !g_things) g_want_list = 1;
   if (!on) g_where = NOWHERE_;
@@ -549,17 +735,59 @@ const char *home_online(int on)
   return 0;
 }
 
-const char *home_setup_page(int open) { pl_lock(); g_page = open; g_stick_at = 0; if (open) g_error[0] = 0; pl_unlock(); return 0; }
+static const char *sign_with(const char *address, int how)
+{
+  const char *e;
+  char base[140];
+  int home = 0;
+  if (!g_online) return "The app may not go online.";
+  if ((e = take_address(address, base, sizeof base, &home)) != 0) return e;
+  if (g_sign != S_NONE && g_sign != S_DONE && g_sign != S_CODE) return "One moment, it is still being tried.";
+  st_copy(g_sign_base, sizeof g_sign_base, base); g_sign_home = home; g_sign_error[0] = 0; g_sign = how;
+  changed();
+  return 0;
+}
+
+const char *home_sign_in(const char *address, const char *user, const char *password)
+{
+  const char *e = 0;
+  pl_lock();
+  if (!user[0] || !password[0]) e = "Type your user name and your password.";
+  else if ((e = sign_with(address, S_START)) == 0) { st_copy(g_user, sizeof g_user, user); st_copy(g_password, sizeof g_password, password); }
+  pl_unlock();
+  return e;
+}
+
+const char *home_code(const char *code)
+{
+  const char *e = 0;
+  pl_lock();
+  if (g_sign != S_CODE) e = "Sign in again.";
+  else if (!code[0]) e = "Type the code.";
+  else { st_copy(g_code, sizeof g_code, code); g_sign_error[0] = 0; g_sign = S_GO_CODE; changed(); }
+  pl_unlock();
+  return e;
+}
+
+const char *home_address(const char *address)
+{
+  const char *e;
+  pl_lock();
+  e = !set_up() ? "Sign in first." : sign_with(address, S_ADDRESS);
+  pl_unlock();
+  return e;
+}
 
 const char *home_forget(void)
 {
   pl_lock();
-  memset(g_token, 0, sizeof g_token); g_local[0] = g_remote[0] = g_arrive_id[0] = g_arrive_name[0] = g_error[0] = g_last[0] = g_wish.id[0] = 0;
+  if (g_refresh[0]) { st_copy(g_drop, sizeof g_drop, g_refresh); st_copy(g_drop_base, sizeof g_drop_base, g_where == REMOTE || !g_local[0] ? g_remote : g_local); }      /* Home Assistant is told too, if it can be reached */
+  memset(g_refresh, 0, sizeof g_refresh); memset(g_access, 0, sizeof g_access); g_client[0] = 0; g_sign = S_NONE; g_sign_error[0] = 0; g_local[0] = g_remote[0] = g_arrive_id[0] = g_arrive_name[0] = g_error[0] = g_last[0] = g_wish.id[0] = 0;
   g_tiles = g_things = 0; g_last_at = 0; g_where = NOWHERE_;
   memset(&g_arr, 0, sizeof g_arr); g_arr.metres = -1;
   save(); changed();
   pl_unlock();
-  pl_log("the address and the token were removed");
+  pl_log("signed out");
   return 0;
 }
 
@@ -650,6 +878,8 @@ void home_state_json(st_buf *b)
   sb_fmt(b, "{\"version\":\"%s\",\"now\":%u,\"online\":%s,\"asked\":%s,\"set_up\":%s,\"busy\":%d,\"where\":\"%s\",\"error\":", ST_VERSION, pl_unix(), g_online ? "true" : "false", g_asked ? "true" : "false", set_up() ? "true" : "false", g_busy,
          g_where == AT_HOME ? "home" : g_where == REMOTE ? "away" : "");
   sb_json(b, g_error);
+  sb_fmt(b, ",\"sign\":\"%s\",\"sign_error\":", g_sign == S_NONE ? "" : g_sign == S_DONE ? "done" : g_sign == S_CODE ? "code" : "busy"); sb_json(b, g_sign_error);
+  sb_str(b, ",\"local\":"); sb_json(b, g_local); sb_str(b, ",\"remote\":"); sb_json(b, g_remote);
   sb_fmt(b, ",\"stamp\":%u,\"listing\":%s,\"things\":%u,\"has_local\":%s,\"has_remote\":%s,\"said_n\":%u,\"said\":", g_stamp, g_want_list ? "true" : "false", g_things, g_local[0] ? "true" : "false", g_remote[0] ? "true" : "false", g_said_n);
   sb_json(b, g_said);
   sb_fmt(b, ",\"arrive\":{\"known\":%s,\"left\":%s,\"position\":%s,\"at\":%u,\"id\":", g_arr.known ? "true" : "false", g_arr.left ? "true" : "false", position_now() ? "true" : "false", g_last_at);

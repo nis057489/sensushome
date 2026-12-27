@@ -7,7 +7,7 @@ import os
 import sys
 import time
 
-from harness import House, TOKEN, Unit, check, finish
+from harness import House, PASSWORD, TOKEN, USER, Unit, check, finish
 
 HOME, NEAR, FAR = (-27.4700, 153.0300), (-27.4720, 153.0300), (-27.5000, 153.0300)      # 0, 220 m, 3.3 km
 TESTS = {}
@@ -32,24 +32,42 @@ def on(h, u, what="cover.garage_door"):
 
 @test
 def asks_first():
-    h, u = House(), Unit(); u.stick(h.home + "\n" + TOKEN); time.sleep(0.8); u.get("state"); time.sleep(0.5); check("a stick is only read when asked for", not u.get("state")["set_up"]); u.post("setup", open=1)
-    s = u.until(lambda s: s["set_up"]); time.sleep(1); check("nothing goes online before the user says yes", s["set_up"] and not s["asked"] and not h.asked, h.asked)
-    u.post("online", on=1); s = u.until(lambda s: s["things"]); check("and after it does", s["where"] == "home" and s["things"] == 7, s); u.end()
+    h, u = House(), Unit(); r = u.post("signin", address=h.home, user=USER, password=PASSWORD); time.sleep(0.6); check("nothing goes online before the user says yes", not r["ok"] and not h.asked, (r, h.asked))
+    u.post("online", on=1); s = u.sign_in(h.home); check("and after it does", s["sign"] == "done" and s["set_up"], s); s = u.until(lambda s: s["things"]); check("the things are read", s["where"] == "home" and s["things"] == 7, s); u.end()
 
 
 @test
 def setup():
-    h, u = House(), Unit(); u.post("online", on=1); u.post("setup", open=1)
-    u.stick("http://homeassistant.local:8123\n" + TOKEN); s = u.until(lambda s: s["error"]); check("a name without https is refused, and why", "numbers" in s["error"] and not s["set_up"], s)
-    u.stick("http://8.8.8.8:8123\n" + TOKEN); time.sleep(0.8); check("so is plain http outside a home network", not u.get("state")["set_up"])
-    u.stick(h.home + "\n" + TOKEN[:80]); s = u.until(lambda s: "token" in s["error"]); check("half a token: said so", "token" in s["error"], s)
-    u.stick("notes", "other.txt"); os.remove(os.path.join(u.root, "UH0", "home-assistant.txt"))
-    u.stick(("My house\r\nAddress: %s/lovelace/0\r\nToken: \"%s\"\r\n" % (h.home, TOKEN)).encode("utf-16"), "Home Assistant.txt.txt")
-    s = u.until(lambda s: s["things"]); check("words around them, quotes and Notepad's Unicode do no harm", s["things"] == 7 and s["has_local"] and not s["has_remote"], s)
+    h, u = House(), Unit(); u.post("online", on=1)
+    for a, word in (("homeassistant.local", "numbers"), ("http://my.house.example", "https"), ("http://8.8.8.8:8123", "https"), ("", "Type the address"), ("x" * 135, "too long")):
+        s = u.sign_in(a); check("refused with a reason: " + a[:30], word in s["sign_error"] and not s["set_up"], s["sign_error"])
+    s = u.sign_in("127.0.0.1:1"); check("nobody there", "Nothing answers" in s["sign_error"], s["sign_error"]); check("nothing was sent to any of them", not h.asked, h.asked)
+    s = u.sign_in(h.home, password="wrong"); check("a wrong password: said so, and tried once", "password is wrong" in s["sign_error"] and not s["set_up"] and len(h.asked) == 2, (s["sign_error"], h.asked))
+    h.fail["/auth/"] = 404; s = u.sign_in(h.home); check("something else at that address", "no Home Assistant" in s["sign_error"], s["sign_error"]); h.fail["/auth/"] = 403; s = u.sign_in(h.home); check("blocked", "blocked" in s["sign_error"], s["sign_error"]); h.fail.clear()
+    s = u.sign_in(h.home.replace("http://", " ") + "/lovelace/0"); s = u.until(lambda s: s["things"]); check("signed in; the page behind the address does no harm", s["things"] == 7 and s["local"] == h.home and not s["remote"], s)
     u.kill(); u.start(); s = u.until(lambda s: s["where"]); check("it is kept", s["where"] == "home", s)
-    check("no token in the log or the answers", TOKEN[:30] not in u.log() and TOKEN[:30] not in json.dumps(s) + json.dumps(u.get("things")), u.log()); check("nor the address", str(h.port) not in u.log(), u.log())
-    h.token = "another"; s = u.until(lambda s: s["error"]); check("a token that was withdrawn: said so", "token" in s["error"] and s["where"] == "", s)
-    u.post("setup", open=0); u.post("forget"); time.sleep(0.8); s = u.get("state"); time.sleep(0.5); s = u.get("state"); f = open(os.path.join(u.data, "home.json")).read(); check("removed from the disk too", not s["set_up"] and TOKEN[:30] not in f and str(h.port) not in f, f); u.end()
+    r = list(h.refresh)[0]; f = open(os.path.join(u.data, "home.json")).read(); check("neither the password nor the short token is on the disk", r in f and TOKEN[:30] not in f and "p&ss" not in f and "w=rd" not in f, f)
+    said = u.log() + json.dumps(s) + json.dumps(u.get("things")); check("no secret in the log or the answers", not [w for w in (r, TOKEN[:30], "p&ss", "w=rd") if w in said], said); check("nor the address in the log", str(h.port) not in u.log(), u.log())
+    h.refresh.clear(); h.token = "another"; s = u.until(lambda s: s["error"]); check("signed out over there: said so", "Sign in again" in s["error"] and s["where"] == "", s)
+    s = u.sign_in(h.home); s = u.until(lambda s: s["where"] == "home"); check("signed in again", s["where"] == "home" and s["error"] == "", s)
+    n = len(h.refresh); u.sign_in(h.home); time.sleep(0.6); check("the sign-in before is given back", n == 1 and len(h.refresh) == 1, h.refresh)
+    u.post("forget"); time.sleep(0.8); s = u.get("state"); f = open(os.path.join(u.data, "home.json")).read(); check("signed out: gone from the disk and in Home Assistant", not s["set_up"] and str(h.port) not in f and '"refresh":""' in f and not h.refresh, (f, h.refresh)); u.end()
+
+
+@test
+def second_step():
+    h, u = House(), Unit(); u.post("online", on=1); h.code = "123456"
+    s = u.sign_in(h.home); check("a code is asked for", s["sign"] == "code" and not s["set_up"], s); u.post("code", code="000000"); s = u.until(lambda s: s["sign_error"]); check("a wrong one: said so, and another may be typed", s["sign"] == "code" and "not right" in s["sign_error"], s)
+    u.post("code", code="123456"); s = u.until(lambda s: s["things"]); check("the right one", s["set_up"] and s["sign"] == "done", s); h.pick = True
+    s = u.sign_in(h.home); check("of several second steps the codes", s["sign"] == "code", s); h.flows.clear(); u.post("code", code="123456"); s = u.until(lambda s: s["sign_error"]); check("too late: said so", s["sign"] == "" and "too long" in s["sign_error"], s); u.end()
+
+
+@test
+def renewing():
+    h, u = House(), Unit(); h.life = 3; u.set_up(h, "light.hall"); n = h.served; time.sleep(4); s = u.until(lambda s: h.served > n + 1); check("the token is renewed before it ends", h.served > n + 1 and s["error"] == "" and s["where"] == "home", (h.served, n, s))
+    h.life = 1800; u.until(lambda s: h.served > n + 3, 4); h.token = "restarted"; r = u.post("act", id="light.hall", what="on"); u.until(lambda s: h.calls); time.sleep(0.6); check("one that is refused early is renewed too, and the tap done once", len(h.calls) == 1 and u.get("state")["error"] == "", (r, h.calls))
+    s = u.sign_in(h.home); other = House(); u.post("address", address=other.outside); s = u.until(lambda s: s["sign"] != "busy"); check("another house is not taken for the same", "another Home Assistant" in s["sign_error"] and not s["remote"], s); check("and learned no password", "p&ss" not in str(other.asked))
+    u.post("address", address=h.outside); s = u.until(lambda s: s["remote"]); check("a second address needs no password", s["remote"] == h.outside and s["local"] == h.home and s["set_up"], s); u.end()
 
 
 @test
@@ -121,12 +139,12 @@ def not_there():
 @test
 def refused():
     h, u = ready(); on(h, u, "script.arrive") if u.post("tile", id="script.arrive", on=1)["ok"] else None; h.fail["/api/services/"] = 500; go(u, FAR); n = len(h.asked); go(u, HOME, 2.5)
-    c = [a for a in h.asked[n:] if a[0] == "POST"]; check("a script that failed is not started again and again", len(c) == 1, c); s = u.get("state"); check("and it is said", "not done" in s["arrive"]["last"], s["arrive"]); u.end()
+    c = [a for a in h.asked[n:] if a[0] == "POST" and a[1].startswith("/api/")]; check("a script that failed is not started again and again", len(c) == 1, c); s = u.get("state"); check("and it is said", "not done" in s["arrive"]["last"], s["arrive"]); u.end()
 
 
 @test
 def outside():
-    h, u = ready(outside=True); on(h, u); s = u.get("state"); check("at home by the address at home", s["where"] == "home" and s["has_remote"], s)
+    h, u = ready(outside=True); on(h, u); s = u.get("state"); check("at home by the address at home", s["where"] == "home" and s["remote"], s)
     for _ in range(12): u.get("state"); go(u, FAR, 0.2)
     s = u.until(lambda s: s["where"] == "away", 3); check("elsewhere by the other", s["where"] == "away", s); h.calls.clear()
     u.post("act", id="cover.garage_door", what="close"); u.until(lambda s: h.calls); check("which can do things too", h.calls == [("cover", "close_cover", "cover.garage_door", "localhost")], h.calls); check("neither address in the log", "localhost" not in u.log() and "127.0.0.1:" not in u.log().replace("listening on 127.0.0.1:", ""), u.log()); u.end()

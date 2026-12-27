@@ -154,7 +154,7 @@ int pl_write_all(const char *path, const void *data, u32 n)
 }
 
 int pl_net_init(void) { return 0; }
-int pl_allow_out(int on, u16 home_port) { (void)on; (void)home_port; return 0; }
+int pl_allow_out(int on, u16 port, u16 port2) { (void)on; (void)port; (void)port2; return 0; }
 int pl_net_blocked(void) { return 0; }
 void pl_net_stop(int (*stopped)(void)) { g_stopped = stopped; }
 

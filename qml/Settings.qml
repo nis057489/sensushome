@@ -39,14 +39,16 @@ Item {
                     MouseArea { objectName: "online"; anchors.fill: parent; onClicked: app.send("online?on=" + (parent.on ? 0 : 1)) }
                 }
             }
-            T { x: 4; width: parent.width - 8; wrapMode: Text.Wrap; text: !app.st || !app.st.set_up ? "Not connected to a Home Assistant yet" : "Knows your address " + (app.st.has_local && app.st.has_remote ? "at home and the one from outside" : app.st.has_local ? "at home" : "from outside") }
+            T { x: 4; width: parent.width - 8; wrapMode: Text.Wrap; lineHeight: 1.2
+                text: !app.st || !app.st.set_up ? "Not signed in" : "At home:  " + (app.st.local || "no address") + "\nFrom outside:  " + (app.st.remote || "no address") }
+            Btn { objectName: "address"; visible: app.st !== null && app.st.set_up; label: app.st && app.st.local !== "" && app.st.remote !== "" ? "Change an address" : app.st && app.st.local !== "" ? "Add the address from outside" : "Add the address at home"; onClicked: app.signIn("address") }
             Row {
                 spacing: 14
-                Btn { objectName: "setup"; label: app.st && app.st.set_up ? "Replace it" : "Connect"; onClicked: app.page = "setup" }
-                Btn { objectName: "forget"; visible: app.st !== null && app.st.set_up; label: pg.sure ? "Tap again to remove" : "Remove token"; onClicked: if (pg.sure) { pg.sure = false; app.send("forget") } else pg.sure = true }
+                Btn { objectName: "setup"; label: app.st && app.st.set_up ? "Sign in again" : "Sign in"; onClicked: app.signIn("") }
+                Btn { objectName: "forget"; visible: app.st !== null && app.st.set_up; label: pg.sure ? "Tap again to sign out" : "Sign out"; onClicked: if (pg.sure) { pg.sure = false; app.send("forget") } else pg.sure = true }
             }
             T { width: parent.width; kind: "small"; wrapMode: Text.Wrap; lineHeight: 1.15
-                text: "Smart Home " + (app.st ? app.st.version : "") + ", unofficial. The token is kept in the app's folder on the unit, where other homebrew apps can read it. Before you sell the car, remove it here and delete it in Home Assistant." }
+                text: "Smart Home " + (app.st ? app.st.version : "") + ", unofficial. Your password is not kept. The car's access is kept in the app's folder on the unit, where other homebrew apps can read it. Sign out before you sell the car." }
         }
     }
 }

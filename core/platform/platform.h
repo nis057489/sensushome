@@ -38,7 +38,7 @@ int pl_net_init(void);
 int pl_connect(const char *host, u16 port, u32 timeout_ms, char *why, u32 whycap);   /* socket or -1; the timeout is for the name and
                                                        * for each address, all addresses together get twice that */
 void pl_net_stop(int (*stopped)(void));               /* pl_connect gives up when this says so; 0: never */
-int pl_allow_out(int on, u16 home_port);                             /* adds / takes back the firewall rules for going online; 0 ok */
+int pl_allow_out(int on, u16 port, u16 port2);                          /* adds / takes back the firewall rules for going online; 0 ok */
 int pl_net_blocked(void);                             /* 1 and clears if a connection was refused by the unit's firewall */
 int pl_listen_loopback(u16 port);
 int pl_accept(int ls, u32 timeout_ms);                /* socket, -1 error, -2 timeout */

@@ -8,10 +8,12 @@
 The start-up, HMI, network and position code is that of Weather for Sensus and Fuel. New here:
 
 * `core/arrive.c`: has the car come home? It knows positions and times only, so it can be read and tested alone.
-* `core/home.c`: the setup from a stick, the things, what is done with them, and the request on arriving.
-* `core/net/http.c`: also small POSTs, and plain http to 10.x, 172.16-31.x and 192.168.x, given as numbers.
+* `core/home.c`: signing in, the things, what is done with them, and the request on arriving.
+* `core/net/http.c`: also small POSTs, as JSON and as forms, and plain http to 10.x, 172.16-31.x and 192.168.x, given as numbers.
 
 Home Assistant's [REST API](https://developers.home-assistant.io/docs/api/rest/) is used: `GET /api/`, `GET /api/states`, `GET /api/states/<id>`, `POST /api/services/<domain>/<service>`. The list of all states can be megabytes, so it is cut into its objects as it arrives, and only names and states of what can be tapped are kept (400 at most).
+
+Signing in uses Home Assistant's own [login flow](https://developers.home-assistant.io/docs/auth_api/): `POST /auth/login_flow`, then the user name and password, then perhaps a code, and `POST /auth/token` for the tokens. The address is asked for a login flow before it is told anything, so a wrong one learns no password. A wrong password is never tried twice, because Home Assistant may block the car for it. The access token lasts half an hour and is only in memory; the refresh token is in `home.json`.
 
 A request that may have reached Home Assistant is never sent again: starting a script twice would be wrong.
 

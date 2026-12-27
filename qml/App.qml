@@ -7,6 +7,8 @@ Item {
     property bool tile: false                     // the half screen
     property bool onScreen: true
     signal fullScreenAsked()
+    property int looks: 0                         // how often the state has been read
+    property string signFor: ""                   // the page for signing in: "", or "address" for a second address
 
     property var st: null                         // the service's state, null until it answers
     property var tiles: []
@@ -56,8 +58,9 @@ Item {
         xhr.open(method, base + path)
         xhr.send()
     }
-    function send(path, done) {
-        request("POST", path, function (r) { if (r && !r.ok) app.say(r.error); poll(); if (done) done(r) })
+    function signIn(what) { signFor = what; page = "setup"; if (tile) fullScreenAsked() }
+    function send(path, done, quiet) {
+        request("POST", path, function (r) { if (r && !r.ok && !quiet) app.say(r.error); poll(); if (done) done(r) })
     }
     function poll() {
         request("GET", "state", function (s) {
@@ -68,6 +71,7 @@ Item {
             if (st === null || s.stamp !== stamp || JSON.stringify(s.tiles) !== JSON.stringify(st.tiles)) { tiles = s.tiles; if (page === "choose" || page === "arrive") fetch() }
             stamp = s.stamp
             st = s
+            looks++
         })
     }
     function fetch() { request("GET", "things", function (g) { if (g) things = g.items }) }

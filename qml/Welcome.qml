@@ -14,13 +14,13 @@ Item {
         T { width: parent.width; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.Wrap; font.pixelSize: app.tile ? 22 : 26; color: "#e4ffffff"
             text: w.need === "online" ? "The app talks to your own Home Assistant over the car's internet connection, and to nothing else."
                 : w.need === "off" ? "Going online is turned off, so nothing at home can be reached."
-                : w.need === "setup" ? "It takes a small text file on a USB stick, once."
+                : w.need === "setup" ? "Sign in once with your user name and password. They go to your own Home Assistant and nowhere else."
                 : app.st && app.st.error !== "" ? app.st.error : "Choose up to eight things: the garage, lights, scenes." }
         Row {
             anchors.horizontalCenter: parent.horizontalCenter; spacing: 16
             Btn { objectName: "allow"; visible: w.need === "online" || w.need === "off"; kind: "fill"; label: "Go online"; onClicked: app.send("online?on=1") }
             Btn { objectName: "later"; visible: w.need === "online"; label: "Not now"; onClicked: app.send("online?on=0") }
-            Btn { objectName: "how"; visible: w.need === "setup"; kind: "fill"; label: "Show me how"; onClicked: { app.page = "setup"; if (app.tile) app.fullScreenAsked() } }
+            Btn { objectName: "signin"; visible: w.need === "setup"; kind: "fill"; label: "Sign in"; onClicked: app.signIn("") }
             Btn { objectName: "choose"; visible: w.need === "choose"; kind: "fill"; label: "Choose"; onClicked: { app.choose("choose"); if (app.tile) app.fullScreenAsked() } }
         }
     }
