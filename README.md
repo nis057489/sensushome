@@ -2,7 +2,7 @@
 
 Your own [Home Assistant](https://www.home-assistant.io/) on the Volvo Sensus head unit (IHU, Windows Embedded Compact 7 with Qt 5.1): the garage, lights, locks, switches, scenes and scripts as big buttons. If you want, it **opens the garage when you get home**.
 
-**0.1.0-beta. Not tried in a car yet**, only on a PC and in an emulator of the unit's processor, against a stand-in for Home Assistant. It is built for software 3.0 and 3.2.
+**0.2.0-beta. Not tried in a car yet**, only on a PC and in an emulator of the unit's processor, against a stand-in for Home Assistant. It is built for software 3.0 and 3.2.
 
 > [!CAUTION]
 > Unofficial software can damage the head unit, and this app can open your home. You use it at your own risk. Do not use it while driving.
@@ -28,6 +28,8 @@ Everything is done on the car's screen, once:
 **The address at home** has to be in numbers, such as `192.168.1.10`, because the car cannot look up names like `homeassistant.local`. Home Assistant shows it under *Settings, System, Network*. Give it a fixed address in your router. Port 8123 is used unless you type another.
 
 **From outside** the address must be one with `https`, such as `my-house.duckdns.org`. One address is enough. The other can be added in Settings, without the password.
+
+**Or through a VPN**, with nothing at home open to the internet: set up the app [VPN](https://github.com/nis057489/sensusvpn), then switch on *Use the VPN app away from home* in Settings. The address at home is then used from everywhere. A connection through the VPN never counts as coming home, so it does not open the garage.
 
 Better than your own user: make **a user for the car that is not an administrator**. The keyboard has the characters of a US keyboard, so its password should have no others.
 

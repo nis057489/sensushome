@@ -39,6 +39,18 @@ Item {
                     MouseArea { objectName: "online"; anchors.fill: parent; onClicked: app.send("online?on=" + (parent.on ? 0 : 1)) }
                 }
             }
+            Item {
+                visible: app.st !== null && app.st.set_up
+                width: parent.width; height: 80
+                T { x: 4; y: 8; text: "Use the VPN app away from home" }
+                T { x: 4; y: 42; kind: "small"; width: parent.width - 140; text: "Needs the app VPN, set up and connected" }
+                Rectangle {
+                    property bool on: app.st !== null && app.st.vpn === true
+                    anchors.right: parent.right; y: 10; width: 116; height: 60; radius: 30; color: on ? "#ffffff" : "#40000000"; border.width: 2; border.color: "#b0ffffff"
+                    Rectangle { width: 44; height: 44; radius: 22; y: 8; x: parent.on ? parent.width - 52 : 8; color: parent.on ? "#1f6db3" : "#ffffff"; Behavior on x { NumberAnimation { duration: 120 } } }
+                    MouseArea { objectName: "vpn"; anchors.fill: parent; onClicked: app.send("vpn?on=" + (parent.on ? 0 : 1)) }
+                }
+            }
             T { x: 4; width: parent.width - 8; wrapMode: Text.Wrap; lineHeight: 1.2
                 text: !app.st || !app.st.set_up ? "Not signed in" : "At home:  " + (app.st.local || "no address") + "\nFrom outside:  " + (app.st.remote || "no address") }
             Btn { objectName: "address"; visible: app.st !== null && app.st.set_up; label: app.st && app.st.local !== "" && app.st.remote !== "" ? "Change an address" : app.st && app.st.local !== "" ? "Add the address from outside" : "Add the address at home"; onClicked: app.signIn("address") }

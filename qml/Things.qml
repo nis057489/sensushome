@@ -9,7 +9,7 @@ Item {
     Row {
         x: 24; y: app.tile ? 22 : 32; spacing: 12
         Rectangle { width: 16; height: 16; radius: 8; anchors.verticalCenter: parent.verticalCenter; color: app.reached ? "#35c46f" : "#ffb84a" }
-        T { objectName: "where"; width: pg.width - 220; text: app.old_ ? "Restart the car's screen to finish the update" : app.reached ? (app.st.where === "home" ? "Connected at home" : "Connected from outside") : app.st.error !== "" ? app.st.error : "Connecting..." }
+        T { objectName: "where"; width: pg.width - 220; text: app.old_ ? "Restart the car's screen to finish the update" : app.reached ? (app.st.where === "home" ? "Connected at home" : app.st.where === "vpn" ? "Connected through the VPN" : "Connected from outside") : app.st.error !== "" ? app.st.error : "Connecting..." }
     }
     Btn { objectName: "full"; visible: app.tile; anchors.right: parent.right; anchors.rightMargin: 12; y: 2; kind: "icon"; icon: "fullscreen"; iconSize: 44; onClicked: app.fullScreenAsked() }
     Row {

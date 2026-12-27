@@ -82,6 +82,7 @@ static const char *post(const char *path, const char *q, int *known)
   char a[100], b[20];
   *known = 1; a[0] = b[0] = 0;
   if (st_eq(path, "/api/online")) return home_online(number(q, "on", 0) == 1);
+  if (st_eq(path, "/api/vpn")) return home_vpn(number(q, "on", 0) == 1);
   if (st_eq(path, "/api/refresh")) return home_refresh();
   if (st_eq(path, "/api/list")) return home_list();
   if (st_eq(path, "/api/forget")) return home_forget();

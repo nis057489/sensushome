@@ -2,8 +2,8 @@
  *
  * On the unit it is started by the screen; the unit could too, if the manifest named it. On a PC it runs against a
  * folder that stands in for the unit's drives:
- *   homesvc --root <folder> [--port N] [--server test] [--link <name>]
- * --permit asks a screen for the network, as on the unit (tests/permit-test.cpp plays it).
+ *   homesvc --root <folder> [--port N] [--server test] [--vpn N] [--link <name>]
+ * --vpn: the port of the VPN app's proxy. --permit asks a screen for the network, as on the unit (tests/permit-test.cpp plays it).
  * --server makes everything quick and allows http://127.0.0.1, for tests; --link gives the block shared with the screen (link.h) a name of its own. */
 #include "app.h"
 #include "platform/platform.h"
@@ -16,7 +16,7 @@ static int g_permit;
 link_block *g_link;
 
 /* 1: ended; 0: another one runs already */
-static int start(const char *root, const char *app_dir, u16 port, const char *server, const wchar_t *link)
+static int start(const char *root, const char *app_dir, u16 port, u16 vpn, const char *server, const wchar_t *link)
 {
   char path[340];
   u32 i, last = 0;
@@ -46,7 +46,7 @@ static int start(const char *root, const char *app_dir, u16 port, const char *se
 #else
   permit_enable(g_permit);
 #endif
-  home_start(server != 0);
+  home_start(server != 0, vpn);
   api_serve(port);
   return 1;
 }
@@ -62,7 +62,7 @@ static DWORD serve(void *arg)
 {
   (void)arg;
   /* when another one runs already this one stays, idle: the unit started it and expects it to live */
-  if (start(0, g_dir, API_PORT, 0, LINK_MAP)) TerminateProcess((HANDLE)66, 0);      /* CE's pseudo handle of this process */
+  if (start(0, g_dir, API_PORT, VPN_PORT, 0, LINK_MAP)) TerminateProcess((HANDLE)66, 0);      /* CE's pseudo handle of this process */
   return 0;
 }
 
@@ -87,17 +87,18 @@ int main(int argc, char **argv)
 {
   static wchar_t name[80];
   const char *root = 0, *server = 0, *link = 0;
-  u32 port = API_PORT, n = 0;
+  u32 port = API_PORT, vpn = VPN_PORT, n = 0;
   int i;
   for (i = 1; i < argc; i++) if (st_eq(argv[i], "--permit")) g_permit = 1;
   for (i = 1; i + 1 < argc; i++) {
     if (st_eq(argv[i], "--root")) root = argv[++i];
     else if (st_eq(argv[i], "--server")) server = argv[++i];
+    else if (st_eq(argv[i], "--vpn")) st_parse_u32(argv[++i], &vpn);
     else if (st_eq(argv[i], "--link")) link = argv[++i];
     else if (st_eq(argv[i], "--port")) st_parse_u32(argv[++i], &port);
   }
   if (!root) return 2;
   for (; link && link[n] && n < 79; n++) name[n] = (wchar_t)link[n];
-  return start(root, "\\HDD3\\Qt\\" APP_ID "\\app", (u16)port, server, link ? name : 0) ? 0 : 1;
+  return start(root, "\\HDD3\\Qt\\" APP_ID "\\app", (u16)port, (u16)vpn, server, link ? name : 0) ? 0 : 1;
 }
 #endif

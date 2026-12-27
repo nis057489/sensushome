@@ -7,7 +7,7 @@ import os
 import sys
 import time
 
-from harness import House, PASSWORD, TOKEN, USER, Unit, check, finish
+from harness import Way, House, PASSWORD, TOKEN, USER, Unit, check, finish
 
 HOME, NEAR, FAR = (-27.4700, 153.0300), (-27.4720, 153.0300), (-27.5000, 153.0300)      # 0, 220 m, 3.3 km
 TESTS = {}
@@ -148,6 +148,25 @@ def outside():
     for _ in range(12): u.get("state"); go(u, FAR, 0.2)
     s = u.until(lambda s: s["where"] == "away", 3); check("elsewhere by the other", s["where"] == "away", s); h.calls.clear()
     u.post("act", id="cover.garage_door", what="close"); u.until(lambda s: h.calls); check("which can do things too", h.calls == [("cover", "close_cover", "cover.garage_door", "localhost")], h.calls); check("neither address in the log", "localhost" not in u.log() and "127.0.0.1:" not in u.log().replace("listening on 127.0.0.1:", ""), u.log()); u.end()
+
+
+@test
+def by_vpn():
+    h = House(); road, vpn = Way(h), Way(h, True); h.home = "http://127.0.0.1:%d" % road.port
+    u = Unit(link=True, vpn=vpn.port); r = u.post("vpn", on=1); check("the VPN needs the address at home", not r["ok"], r); u.set_up(h, "cover.garage_door")
+    u.until(lambda s: u.linked()["gps_want"] and s["where"] == "home"); u.gps(*HOME); u.until(lambda s: s["arrive"]["position"]); on(h, u)
+    r = u.post("vpn", on=1); s = u.get("state"); time.sleep(1); check("switched on; at home it is not used", r["ok"] and s["vpn"] and s["where"] == "home" and not vpn.asked, (s, vpn.asked))
+    road.up = False; AWAY = (-27.6, 153.03)
+    for _ in range(12): u.get("state"); go(u, AWAY, 0.2)
+    s = u.until(lambda s: s["where"] == "vpn", 5); check("away: through the VPN, to the address at home", s["where"] == "vpn" and vpn.asked and set(vpn.asked) == {"CONNECT 127.0.0.1:%d HTTP/1.1" % road.port}, (s, vpn.asked[:3]))
+    h.calls.clear(); u.post("act", id="cover.garage_door", what="close"); u.until(lambda s: h.calls); check("a tap is done", [c[1] for c in h.calls] == ["close_cover"], h.calls); h.calls.clear()
+    for _ in range(12): u.get("state"); go(u, NEAR, 0.25)
+    check("near home, but only the VPN reaches it: the garage stays shut", not h.calls and u.get("state")["where"] == "vpn", (h.calls, u.get("state")["where"]))
+    r = u.post("arrive", id="cover.garage_door"); check("nor does the VPN teach it where home is", u.get("state")["where"] == "vpn", r)
+    road.up = True; go(u, AWAY, 1.5); go(u, NEAR, 2.5); check("with the home Wi-Fi it opens, once", [c[1] for c in h.calls] == ["open_cover"], h.calls); h.calls.clear()
+    road.up = False; vpn.say = b"503 The VPN is off"; s = u.until(lambda s: s["where"] == "", 8); check("the VPN is off: said that it cannot be reached", "cannot be reached" in s["error"], s); check("and why, in the log", "The VPN is off" in u.log(), u.log()[-600:])
+    u.post("vpn", on=0); vpn.say = b"200 Connected"; vpn.asked.clear(); time.sleep(1.5); u.get("state"); check("switched off: not asked", not vpn.asked, vpn.asked)
+    u.post("vpn", on=1); u.kill(); u.start(); s = u.until(lambda s: s["where"] == "vpn", 8); check("it is kept", s["vpn"] and s["where"] == "vpn", s); check("no address in the log", str(road.port) not in u.log()); u.end()
 
 
 want = sys.argv[1:]

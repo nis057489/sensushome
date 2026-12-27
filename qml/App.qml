@@ -20,7 +20,7 @@ Item {
     property string page: ""                      // "" the things; choose, arrive, settings, setup
     property string toast: ""
 
-    property string version_: "0.1.0-beta"        // as in app.conf; the service may still be the one of before an update
+    property string version_: "0.2.0-beta"        // as in app.conf; the service may still be the one of before an update
     property bool old_: st !== null && st.version !== version_
     property bool reached: st !== null && st.online && st.set_up && st.where !== ""
     property bool ready_: st !== null && st.online && st.set_up

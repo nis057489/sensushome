@@ -5,6 +5,7 @@
 
 #define APP_ID "0x000000DF"
 #define API_PORT 47148
+#define VPN_PORT 47150                                /* the proxy of the VPN app, https://github.com/nis057489/sensusvpn */
 
 extern char g_app[300], g_data[300];                  /* the app's folder and the one for its data, without a \ at the end */
 extern link_block *g_link;
@@ -24,12 +25,13 @@ int arrive_due(arrival *a, const arrive_times *t, u32 now);      /* 1: it has be
 int geo_metres(int lat, int lon, int lat2, int lon2);
 
 /* ---- home.c ------------------------------------------------------------------------------------------ */
-void home_start(int test);
+void home_start(int test, u16 vpn);
 void home_shown(void);                                /* the screen has just asked: somebody is looking */
 void home_state_json(st_buf *b);
 void home_things_json(st_buf *b);
 /* 0: done, else why not */
 const char *home_online(int on);
+const char *home_vpn(int on);                         /* away from home, use the address at home through the VPN app */
 const char *home_sign_in(const char *address, const char *user, const char *password);      /* begins it; home_state_json tells what comes of it */
 const char *home_code(const char *code);              /* the second step, for users who have one */
 const char *home_address(const char *address);        /* a second address of the same Home Assistant, or another one in place of the old */

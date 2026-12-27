@@ -24,3 +24,7 @@ A request that may have reached Home Assistant is never sent again: starting a s
 * How long after arriving the car has joined the Wi-Fi: `[arrive]`.
 
 Logs: `view.log` and `home.log` in `\HDD3\Qt\0x000000DF\data`, copied to a USB stick that has a folder `SmartHome-logs`.
+
+## Through the VPN app
+
+When it is switched on and the address at home does not answer directly, the service connects to `127.0.0.1:47150` and asks with `CONNECT` for the address at home (`through()` in `core/net/http.c`). That is the third state, `vpn`, next to `home` and `away`. Only `home` counts for arriving. `test_service.py by_vpn` checks it.

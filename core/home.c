@@ -28,6 +28,8 @@ static const struct { const char *name, *on, *off; } DOMAIN[] = {      /* the se
 enum { DOMAINS = sizeof DOMAIN / sizeof DOMAIN[0], COVER = 0, LOCK = 1 };
 
 static int g_online, g_asked, g_test;
+static int g_vpn, g_tunnel, g_drop_tunnel;            /* wanted; in use for what is being asked now: that never counts as being at home */
+static u16 g_vpn_port;
 static char g_local[140], g_remote[140];              /* addresses without a / at the end */
 static char g_refresh[300], g_client[142];            /* what signing in gave; the address it was done at, which goes with it */
 static char g_access[600];                            /* good for half an hour, never saved */
@@ -44,7 +46,7 @@ static int g_want_list, g_busy, g_force;
 static wish g_wish;                                   /* what the user has tapped; id "": nothing */
 static char g_error[260], g_said[160];                /* what is wrong; what came of the last tap */
 static u32 g_said_n;                                  /* grows with each g_said */
-static enum { NOWHERE_, AT_HOME, REMOTE } g_where;    /* how it was reached the last time */
+static enum { NOWHERE_, AT_HOME, REMOTE, BY_VPN } g_where;    /* how it was reached the last time */
 static u32 g_local_at, g_local_bad, g_polled_at, g_quick_until, g_fail, g_gps_seq;
 static int g_lat, g_lon;
 static arrival g_arr;
@@ -84,7 +86,7 @@ static void save(void)
   char path[340];
   u32 i;
   sb_init(&b);
-  sb_fmt(&b, "{\"online\":%s,\"asked\":%s,\"local\":", g_online ? "true" : "false", g_asked ? "true" : "false");
+  sb_fmt(&b, "{\"online\":%s,\"asked\":%s,\"vpn\":%s,\"local\":", g_online ? "true" : "false", g_asked ? "true" : "false", g_vpn ? "true" : "false");
   sb_json(&b, g_local); sb_str(&b, ",\"remote\":"); sb_json(&b, g_remote);
   sb_str(&b, ",\"refresh\":"); sb_json(&b, g_refresh); sb_str(&b, ",\"client\":"); sb_json(&b, g_client);
   if (g_arr.known) sb_fmt(&b, ",\"home\":true,\"lat\":%d,\"lon\":%d", g_arr.home_lat, g_arr.home_lon);
@@ -111,7 +113,7 @@ static void load(void)
   if (!t) { st_cat(path, sizeof path, ".tmp"); t = pl_read_all(path, &n, 65536); }      /* the power went between the old and the new one */
   if (!t) return;
   if ((o = js_parse(t, n, &a)) != 0) {
-    g_online = js_bool(o, "online", 0); g_asked = js_bool(o, "asked", 0);
+    g_online = js_bool(o, "online", 0); g_asked = js_bool(o, "asked", 0); g_vpn = js_bool(o, "vpn", 0);
     st_copy(g_local, sizeof g_local, js_str(o, "local", "")); st_copy(g_remote, sizeof g_remote, js_str(o, "remote", ""));
     st_copy(g_refresh, sizeof g_refresh, js_str(o, "refresh", "")); st_copy(g_client, sizeof g_client, js_str(o, "client", ""));
     g_arr.known = js_bool(o, "home", 0); g_arr.home_lat = (int)js_real(o, "lat", 0); g_arr.home_lon = (int)js_real(o, "lon", 0);
@@ -263,7 +265,7 @@ static int ask(const char *base, const char *path, const char *body, int (*data)
     rc = http_get(url, &s, err, sizeof err);
     memset(header, 0, sizeof header);
     if (sent) *sent = !st_starts(err, "Cannot reach");
-    if (!rc) { g_where = base == g_local ? AT_HOME : REMOTE; if (base == g_local) g_local_at = pl_ticks() | 1u; return 0; }
+    if (!rc) { g_where = g_tunnel ? BY_VPN : base == g_local ? AT_HOME : REMOTE; if (g_where == AT_HOME) g_local_at = pl_ticks() | 1u; return 0; }
     if (s.status != 401) break;
     g_access[0] = 0;                                  /* refused, so nothing was done: once more with a new one */
     if (again) { old = 1; break; }
@@ -276,7 +278,7 @@ static int ask(const char *base, const char *path, const char *body, int (*data)
   else if (st_find(err, "ertificate") || st_find(err, "ecure")) st_copy(g_error, sizeof g_error, err);
   else st_copy(g_error, sizeof g_error, "Home Assistant cannot be reached.");
   pl_unlock();
-  pl_log("%s: %s", base == g_local ? "at home" : "from outside", s.status ? g_error : err);
+  pl_log("%s: %s", g_tunnel ? "through the VPN" : base == g_local ? "at home" : "from outside", s.status ? g_error : err);
   return s.status ? (int)s.status : -1;
 }
 
@@ -435,16 +437,30 @@ static void do_address(void)
   if (g_online) allow(1);
 }
 
-/* by the way that is there: home first */
+static int by_vpn(const char *path, const char *body, int (*data)(void *, const u8 *, u32), void *ctx, u32 max, int *sent)
+{
+  int rc;
+  g_tunnel = 1; http_via(g_vpn_port);
+  rc = ask(g_local, path, body, data, ctx, max, sent);
+  g_tunnel = 0; http_via(0);
+  return rc;
+}
+
+/* by the way that is there: home first, then the VPN, then the address from outside */
 static int reach(const char *path, const char *body, int (*data)(void *, const u8 *, u32), void *ctx, u32 max, int *sent)
 {
   int rc = -1, s = 0;
   /* where home did not answer, the other one is used for a minute: every try takes seconds */
-  if (home_worth_it() && !(g_remote[0] && g_local_bad && since(g_local_bad) < 60000u)) {
+  if (home_worth_it() && !((g_remote[0] || g_vpn) && g_local_bad && since(g_local_bad) < 60000u)) {
     rc = ask(g_local, path, body, data, ctx, max, &s);
     g_local_bad = rc < 0 ? pl_ticks() | 1u : 0;
     if (sent) *sent = s;
     if (rc >= 0 || (s && body)) return rc;            /* answered, or maybe done: not twice */
+  }
+  if (g_vpn && g_local[0] && shown()) {
+    rc = by_vpn(path, body, data, ctx, max, &s);
+    if (sent) *sent = s;
+    if (rc >= 0 || (s && body)) return rc;
   }
   if (g_remote[0] && shown()) { rc = ask(g_remote, path, body, data, ctx, max, &s); if (sent) *sent = s; }
   return rc;
@@ -691,7 +707,7 @@ static void worker(void *arg)
     if (g_online && (g_sign == S_START || g_sign == S_GO_CODE || g_sign == S_ADDRESS)) { sign = g_sign; g_sign = S_BUSY; }
     if (sign) {}
     else if (g_online && set_up()) {
-      every = g_test ? 300u : g_quick_until && (int)(g_quick_until - pl_ticks()) > 0 ? 2000u : g_fail ? 5000u * g_fail : g_where == REMOTE ? 15000u : 5000u;
+      every = g_test ? 300u : g_quick_until && (int)(g_quick_until - pl_ticks()) > 0 ? 2000u : g_fail ? 5000u * g_fail : g_where == REMOTE || g_where == BY_VPN ? 15000u : 5000u;
       if (g_wish.id[0]) what = 1;
       else if (g_arrive_id[0] && g_local[0] && arrive_due(&g_arr, &g_times, pl_ticks()) && over(g_probe_at, g_test ? 200u : 3000u)) { what = 2; g_probe_at = pl_ticks() | 1u; }
       else if (g_want_list && shown()) what = 3;
@@ -702,16 +718,16 @@ static void worker(void *arg)
     tile();
     pl_unlock();
     if (sign == S_ADDRESS) do_address(); else if (sign) do_sign(sign);
-    if (g_drop[0] && g_online) { forget_there(g_drop_base, g_drop); memset(g_drop, 0, sizeof g_drop); }
+    if (g_drop[0] && g_online) { http_via(g_drop_tunnel ? g_vpn_port : 0); forget_there(g_drop_base, g_drop); http_via(0); g_drop_tunnel = 0; memset(g_drop, 0, sizeof g_drop); }
     if (what == 1) do_wish(); else if (what == 2) come_home(); else if (what == 3) read_all(); else if (what == 4) { read_tiles(); g_polled_at = pl_ticks() | 1u; }
     g_busy = 0;
     if (!shown()) permit_release();
   }
 }
 
-void home_start(int test)
+void home_start(int test, u16 vpn)
 {
-  g_test = test;
+  g_test = test; g_vpn_port = vpn;
   if (test) { http_allow_plain(1); g_times.away_ms = 600; g_times.fix_ms = 4000; g_times.near_ms = 5000; }
   g_arr.metres = -1;
   load();
@@ -733,6 +749,17 @@ const char *home_online(int on)
   pl_unlock();
   pl_log("going online: %s (%x)", on ? "allowed" : "no longer allowed", (u32)r);
   return 0;
+}
+
+const char *home_vpn(int on)
+{
+  const char *e = 0;
+  pl_lock();
+  if (on && !g_local[0]) e = "This needs Home Assistant's address at home, such as 192.168.1.10.";
+  else { g_vpn = on; g_force = 1; g_fail = 0; g_error[0] = 0; if (!on && g_where == BY_VPN) g_where = NOWHERE_; save(); changed(); }
+  pl_unlock();
+  if (!e) pl_log("the VPN app: %s", on ? "used away from home" : "not used");
+  return e;
 }
 
 static const char *sign_with(const char *address, int how)
@@ -781,7 +808,7 @@ const char *home_address(const char *address)
 const char *home_forget(void)
 {
   pl_lock();
-  if (g_refresh[0]) { st_copy(g_drop, sizeof g_drop, g_refresh); st_copy(g_drop_base, sizeof g_drop_base, g_where == REMOTE || !g_local[0] ? g_remote : g_local); }      /* Home Assistant is told too, if it can be reached */
+  if (g_refresh[0]) { st_copy(g_drop, sizeof g_drop, g_refresh); st_copy(g_drop_base, sizeof g_drop_base, g_where == REMOTE || !g_local[0] ? g_remote : g_local); g_drop_tunnel = g_where == BY_VPN; }      /* Home Assistant is told too, if it can be reached */
   memset(g_refresh, 0, sizeof g_refresh); memset(g_access, 0, sizeof g_access); g_client[0] = 0; g_sign = S_NONE; g_sign_error[0] = 0; g_local[0] = g_remote[0] = g_arrive_id[0] = g_arrive_name[0] = g_error[0] = g_last[0] = g_wish.id[0] = 0;
   g_tiles = g_things = 0; g_last_at = 0; g_where = NOWHERE_;
   memset(&g_arr, 0, sizeof g_arr); g_arr.metres = -1;
@@ -875,8 +902,8 @@ void home_state_json(st_buf *b)
 {
   u32 i;
   pl_lock();
-  sb_fmt(b, "{\"version\":\"%s\",\"now\":%u,\"online\":%s,\"asked\":%s,\"set_up\":%s,\"busy\":%d,\"where\":\"%s\",\"error\":", ST_VERSION, pl_unix(), g_online ? "true" : "false", g_asked ? "true" : "false", set_up() ? "true" : "false", g_busy,
-         g_where == AT_HOME ? "home" : g_where == REMOTE ? "away" : "");
+  sb_fmt(b, "{\"version\":\"%s\",\"now\":%u,\"online\":%s,\"asked\":%s,\"set_up\":%s,\"busy\":%d,\"vpn\":%s,\"where\":\"%s\",\"error\":", ST_VERSION, pl_unix(), g_online ? "true" : "false", g_asked ? "true" : "false", set_up() ? "true" : "false", g_busy, g_vpn ? "true" : "false",
+         g_where == AT_HOME ? "home" : g_where == REMOTE ? "away" : g_where == BY_VPN ? "vpn" : "");
   sb_json(b, g_error);
   sb_fmt(b, ",\"sign\":\"%s\",\"sign_error\":", g_sign == S_NONE ? "" : g_sign == S_DONE ? "done" : g_sign == S_CODE ? "code" : "busy"); sb_json(b, g_sign_error);
   sb_str(b, ",\"local\":"); sb_json(b, g_local); sb_str(b, ",\"remote\":"); sb_json(b, g_remote);

@@ -29,6 +29,7 @@ int http_get(const char *url, st_sink *sink, char *err, u32 errcap);  /* 0 ok */
  * tried again until the next call of this, and everything ends soon once stopped() says so. 0: back to normal. */
 void http_background(int (*stopped)(void));
 int http_stopped(void);
+void http_via(u16 port);                              /* from now on through the proxy of the VPN app on this port; 0: straight */
 int http_url_ok(const char *url);                     /* https://, or http:// to an address in a home network */
 int http_private(const char *host);                   /* 10.x, 172.16-31.x, 192.168.x, as numbers */
 void http_allow_plain(int on);

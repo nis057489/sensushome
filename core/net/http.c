@@ -19,6 +19,9 @@ void http_test_web(u16 port) { g_test_web = port; }
 
 /* ---- connection ---------------------------------------------------------------- */
 
+static u16 g_via;
+void http_via(u16 port) { g_via = port; }
+
 static int (*g_stopped)(void);
 static struct { char host[128], err[160]; u16 port; } g_dead[18];      /* servers that did not answer */
 static u32 g_ndead;
@@ -93,6 +96,29 @@ int http_private(const char *host)
   return a[0] == 10 || (a[0] == 172 && a[1] >= 16 && a[1] <= 31) || (a[0] == 192 && a[1] == 168);
 }
 
+/* a connection through the VPN app: its proxy is asked with CONNECT. The socket, or -1 */
+static int through(const char *host, u16 port, char *why, u32 whycap)
+{
+  char b[400];
+  u32 n = 0, len = (u32)st_fmt(b, sizeof b, "CONNECT %s:%u HTTP/1.1\r\nHost: %s:%u\r\n\r\n", host, (u32)port, host, (u32)port);
+  int s = pl_connect("127.0.0.1", g_via, 2000, why, whycap);
+  if (s < 0) { st_copy(why, whycap, "the VPN app is not running"); return -1; }
+  if (!pl_send(s, b, len)) for (;;) {                  /* letter by letter: what follows belongs to the other side */
+    if (n + 1 >= sizeof b || recv_some(s, b + n, 1) != 1) break;
+    b[++n] = 0;
+    if (n < 4 || !st_eq(b + n - 4, "\r\n\r\n")) continue;
+    if (st_starts(b, "HTTP/1.1 200")) return s;
+    for (n = 0; b[n] && b[n] != '\r'; n++) {}
+    b[n] = 0;
+    st_fmt(why, whycap, "VPN: %s", n > 13 ? b + 13 : "no");
+    pl_closesock(s);
+    return -1;
+  }
+  st_copy(why, whycap, "the VPN app did not answer");
+  pl_closesock(s);
+  return -1;
+}
+
 static int conn_open(conn *c, const char *host, u16 port, int tls, char *err, u32 errcap)
 {
   u8 seed[32];
@@ -103,11 +129,12 @@ static int conn_open(conn *c, const char *host, u16 port, int tls, char *err, u3
   c->tls = tls;
   /* An address at home is tried without the permit first: that is for the internet, needs the screen and takes two seconds.
    * Whether the unit wants it here too is not known, so it is asked for when the firewall says no. */
-  if (!home) refused = permit_acquire(host, permit, sizeof permit);     /* refused: try all the same, the firewall rules may do */
+  if (!home && !g_via) refused = permit_acquire(host, permit, sizeof permit);     /* refused: try all the same, the firewall rules may do */
   pl_net_blocked();
-  if (g_test_web && !is_local(host)) c->sock = pl_connect("127.0.0.1", g_test_web, CONNECT_TIMEOUT, why, sizeof why);
+  if (g_via) c->sock = through(host, port, why, sizeof why);
+  else if (g_test_web && !is_local(host)) c->sock = pl_connect("127.0.0.1", g_test_web, CONNECT_TIMEOUT, why, sizeof why);
   else c->sock = pl_connect(host, port, CONNECT_TIMEOUT, why, sizeof why);
-  if (c->sock < 0 && home && pl_net_blocked() && permit_view()) {
+  if (c->sock < 0 && home && !g_via && pl_net_blocked() && permit_view()) {
     refused = permit_acquire(host, permit, sizeof permit);
     c->sock = pl_connect(host, port, CONNECT_TIMEOUT, why, sizeof why);
   }

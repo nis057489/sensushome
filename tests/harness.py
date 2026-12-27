@@ -129,11 +129,48 @@ class House:
         threading.Thread(target=self.http.serve_forever, daemon=True).start()
 
 
+class Way:
+    """a door on this PC that leads to the house: straight, as the address at home, or (vpn) as the VPN app's proxy, which first wants CONNECT"""
+    def __init__(self, house, vpn=False):
+        self.house, self.vpn, self.up, self.asked, self.say = house, vpn, True, [], b"200 Connected"
+        self.s = socket.socket(); self.s.bind(("127.0.0.1", 0)); self.s.listen(20); self.port = self.s.getsockname()[1]
+        threading.Thread(target=self.run, daemon=True).start()
+
+    def run(self):
+        while True:
+            c, _ = self.s.accept()
+            if not self.up: c.close(); continue
+            threading.Thread(target=self.one, args=(c,), daemon=True).start()
+
+    def one(self, c):
+        if self.vpn:
+            q = b""
+            while b"\r\n\r\n" not in q:
+                d = c.recv(1000)
+                if not d: c.close(); return
+                q += d
+            self.asked.append(q.split(b"\r\n")[0].decode()); c.sendall(b"HTTP/1.1 " + self.say + b"\r\n\r\n")
+            if not self.say.startswith(b"200"): c.close(); return
+        o = socket.create_connection(("127.0.0.1", self.house.port))
+        def pump(a, b):
+            try:
+                while True:
+                    d = a.recv(65536)
+                    if not d: break
+                    b.sendall(d)
+            except OSError: pass
+            for x in (a, b):
+                try: x.shutdown(socket.SHUT_RDWR)
+                except OSError: pass
+        threading.Thread(target=pump, args=(o, c), daemon=True).start(); pump(c, o)
+
+
 class Unit:
     LINK = struct.Struct("<IIIiiI64s40sI")               # core/link.h
 
-    def __init__(self, link=False):
+    def __init__(self, link=False, vpn=1):
         import build
+        self.vpn = vpn
         self.proc = None
         atexit.register(lambda: self.proc and self.proc.kill())
         self.root = tempfile.mkdtemp(prefix="sensus-home-")
@@ -156,7 +193,7 @@ class Unit:
         self.start()
 
     def start(self):
-        a = [SVC, "--root", self.root, "--port", str(self.port), "--server", "test"] + (["--link", self.link_name] if self.link else [])
+        a = [SVC, "--root", self.root, "--port", str(self.port), "--server", "test", "--vpn", str(self.vpn)] + (["--link", self.link_name] if self.link else [])
         self.proc = subprocess.Popen(a, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         for _ in range(100):
             try:
