@@ -112,8 +112,8 @@ static int conn_open(conn *c, const char *host, u16 port, int tls, char *err, u3
     c->sock = pl_connect(host, port, CONNECT_TIMEOUT, why, sizeof why);
   }
   if (c->sock < 0) {
-    if (refused) st_fmt(err, errcap, "Cannot reach %s (%s; network permit: %s).", host, why, permit);
-    else st_fmt(err, errcap, "Cannot reach %s (%s).", host, why);
+    if (refused) st_fmt(err, errcap, "Cannot reach it (%s; network permit: %s).", why, permit);
+    else st_fmt(err, errcap, "Cannot reach it (%s).", why);
     return -1;
   }
   if (!tls) return 0;

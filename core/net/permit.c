@@ -48,13 +48,13 @@ int permit_acquire(const char *host, char *why, u32 whycap)
     if (pl_ticks() - t > VIEW_WAIT_MS) {
       g_held[0] = 0;
       st_copy(why, whycap, "open the app's screen: the network permit is registered by it");
-      pl_log("permit: no screen is running, cannot register %s", host);
+      pl_log("permit: no screen is running, cannot register the address");
       return -1;
     }
   }
   if (st_ieq(g_held, host) && g_epoch == PERMIT_LOAD(g_block->epoch)) return 0;                  /* still registered from the last connection */
   g_held[0] = 0;
-  pl_log("permit: asking the screen to register %s", host);
+  pl_log("permit: asking the screen to register the address");
   seq = ask(host);
   for (t = pl_ticks(); PERMIT_LOAD(g_block->done) != seq; pl_sleep(50)) {
     if (http_stopped()) { st_copy(why, whycap, "stopped"); return -1; }      /* the next request takes the place of this one */
@@ -63,12 +63,12 @@ int permit_acquire(const char *host, char *why, u32 whycap)
   }
   if (g_block->state != PERMIT_READY) {
     st_copy(why, whycap, g_block->text);
-    pl_log("permit: refused for %s: %s", host, why);
+    pl_log("permit: refused: %s", why);
     return -1;
   }
   st_copy(g_held, sizeof g_held, host);
   g_epoch = PERMIT_LOAD(g_block->epoch);
-  pl_log("permit: granted for %s (%s) after %u ms", host, g_block->text, pl_ticks() - t);
+  pl_log("permit: granted (%s) after %u ms", g_block->text, pl_ticks() - t);
   return 0;
 }
 

@@ -164,12 +164,12 @@ int pl_connect(const char *host, u16 port, u32 timeout_ms, char *why, u32 whycap
     if (s < 0 && (e == 10050 || e == 10051 || e == 10065) && add_host_route(ips[i]) == 0)
       s = connect_one(ips[i], port, timeout_ms, 1, &e);
     if (s >= 0) {
-      if (b[0] != 127) pl_log("connected to %s (%u.%u.%u.%u)", host, (u32)b[0], (u32)b[1], (u32)b[2], (u32)b[3]);
+      if (b[0] != 127) pl_log("connected");      /* never to where: it is somebody's home, and the log may go to others */
       return s;
     }
     if (e == 10013) g_net_blocked = 1;                /* WSAEACCES: the unit's firewall refused it */
-    st_fmt(why, whycap, "connection to %u.%u.%u.%u: %s, error %d", (u32)b[0], (u32)b[1], (u32)b[2], (u32)b[3], net_reason(e), e);
-    if (n > 1) pl_log("%s, address %u of %u: %s", host, i + 1, n, why);
+    st_fmt(why, whycap, "connection: %s, error %d", net_reason(e), e);
+    if (n > 1) pl_log("address %u of %u: %s", i + 1, n, why);
     if (pl_ticks() - t0 >= 2 * timeout_ms || (g_stopped && g_stopped())) break;
   }
   return -1;

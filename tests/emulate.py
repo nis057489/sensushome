@@ -287,6 +287,7 @@ def user():
         check("away for half a minute, as in the car", call("GET", "state")["arrive"]["left"] and not house.calls and time.time() - start > 28, time.time() - start)
         for _ in range(12): gps(-27.4705); time.sleep(0.5); call("GET", "state")
         check("home again: the garage opens, once", house.calls == [("cover", "open_cover", "cover.garage_door", "10.0.0.5")], (house.calls, log[-8:]))
+        said = "\n".join(map(str, log)); check("no address, place, name or token in the log", "connected" in said and not [w for w in ("10.0.0.5", "8123", "27.4", "arage", TOKEN[:20]) if w in said], said)
     except Exception: check("no surprise", False, traceback.format_exc())
     results.append(None)
 

@@ -6,13 +6,11 @@
 static stream_calls g_stream;
 static PermitView g_permit;
 
-static void permit_logger(const char *text, const char *host, int value)
+static void permit_logger(const char *text, const char *, int value)      /* never which host: it is somebody's home */
 {
-  wchar_t w[420];                                          /* ihu_log takes wide text only */
+  wchar_t w[120];                                          /* ihu_log takes wide text only */
   int n = 0;
   while (*text && n < 100) w[n++] = (wchar_t)*text++;
-  w[n++] = L' ';
-  while (*host && n < 419) w[n++] = (wchar_t)*host++;
   w[n] = 0;
   ihu_log(L"[permit] %s: %d", w, value);
 }

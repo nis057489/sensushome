@@ -129,7 +129,7 @@ def outside():
     h, u = ready(outside=True); on(h, u); s = u.get("state"); check("at home by the address at home", s["where"] == "home" and s["has_remote"], s)
     for _ in range(12): u.get("state"); go(u, FAR, 0.2)
     s = u.until(lambda s: s["where"] == "away", 3); check("elsewhere by the other", s["where"] == "away", s); h.calls.clear()
-    u.post("act", id="cover.garage_door", what="close"); u.until(lambda s: h.calls); check("which can do things too", h.calls == [("cover", "close_cover", "cover.garage_door", "localhost")], h.calls); u.end()
+    u.post("act", id="cover.garage_door", what="close"); u.until(lambda s: h.calls); check("which can do things too", h.calls == [("cover", "close_cover", "cover.garage_door", "localhost")], h.calls); check("neither address in the log", "localhost" not in u.log() and "127.0.0.1:" not in u.log().replace("listening on 127.0.0.1:", ""), u.log()); u.end()
 
 
 want = sys.argv[1:]
